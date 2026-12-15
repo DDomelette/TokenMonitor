@@ -211,16 +211,26 @@ test('scheduler reports successful web usage and local-log observations', async 
     capabilities: { balance: false, webUsage: false, quota: false, localLog: true, realtimeProxy: false },
     readLocalLog: async () => []
   });
+  const incomplete = makeFakeAdapter({
+    id: 'incomplete',
+    capabilities: { balance: false, webUsage: false, quota: false, localLog: true, realtimeProxy: false },
+    readLocalLog: async () => ({ records: [], complete: false })
+  });
   const scheduler = startScheduler({
-    registry: makeRegistry([web, local]),
+    registry: makeRegistry([web, local, incomplete]),
     store: makeFakeStore({}),
     broadcast() {},
     intervals: false,
-    onUsageObservation(providerId, detail) { observations.push([providerId, detail.channel]); }
+    onUsageObservation(providerId, detail) { observations.push([providerId, detail.channel, detail.scanComplete]); }
   });
   await scheduler.poll('web', 'usage');
   await scheduler.poll('local', 'localLog');
-  assert.deepEqual(observations, [['web', 'usage'], ['local', 'localLog']]);
+  await scheduler.poll('incomplete', 'localLog');
+  assert.deepEqual(observations, [
+    ['web', 'usage', undefined],
+    ['local', 'localLog', true],
+    ['incomplete', 'localLog', false]
+  ]);
   scheduler.stop();
 });
 

@@ -130,7 +130,7 @@ test('input and custom-select handlers share the keyed queue without a global ti
   );
   assert.match(
     source,
-    /function handleSelectChange\(key, value\) \{\s*settingsUpdateQueue\.schedule\(key, value\);[\s\S]*?\n  \}/
+    /function handleSelectChange\(key, value\) \{[\s\S]*?settingsUpdateQueue\.schedule\(key, value\);[\s\S]*?\n  \}/
   );
   assert.match(
     source,

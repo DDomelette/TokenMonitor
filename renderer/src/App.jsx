@@ -23,13 +23,19 @@ export default function App() {
   const [dashboardGeneration, setDashboardGeneration] = useState(0);
   const [miniMode, setMiniMode] = useState(false);
 
-  // 迷你模式状态:启动读一次,之后跟随设置广播(主进程切换后推送 settings:loaded)
+  // 先订阅实时广播，再读取启动快照；慢响应不能覆盖已经到达的新状态。
   useEffect(() => {
     let active = true;
+    let liveRevision = 0;
+    const initialRevision = liveRevision;
+    const off = on('settings:loaded', (s) => {
+      if (!active) return;
+      liveRevision += 1;
+      setMiniMode(readMiniMode(s));
+    });
     getSettings().then((s) => {
-      if (active) setMiniMode(readMiniMode(s));
+      if (active && liveRevision === initialRevision) setMiniMode(readMiniMode(s));
     }).catch(() => {});
-    const off = on('settings:loaded', (s) => setMiniMode(readMiniMode(s)));
     return () => {
       active = false;
       if (typeof off === 'function') off();

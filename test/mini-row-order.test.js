@@ -27,16 +27,15 @@ test('row normalization removes duplicates and unknown ids without mutating the 
   assert.deepEqual(parseRowOrder(null), PROVIDER_IDS);
 });
 
-test('mini view deepseek/dsh rows share the DeepSeek balance at 100 yuan full scale', () => {
+test('mini view shows DeepSeek balance and dsh today cost on separate amount rings', () => {
   assert.match(miniView, /RING_FULL_YUAN = 100/);
-  assert.match(miniView, /amountFrac\(balanceTotal\)/);
-  assert.match(miniView, /const balanceSegments = \[\{ key: 'balance', label: '余额', frac: amountFrac\(balanceTotal\) \}\]/);
-  for (const provider of ['deepseek', 'dsh']) {
-    assert.ok(miniView.includes(`${provider}: balanceVisual('${provider}')`));
-  }
+  assert.match(miniView, /frac: amountFrac\(amount\)/);
+  assert.match(miniView, /dshQuery\.value\.stats\.cost\.todayCost/);
+  assert.match(miniView, /deepseek: amountVisual\('deepseek', balanceTotal, '余额'\)/);
+  assert.match(miniView, /dsh: amountVisual\('dsh', dshTodayCost, '今日费用'\)/);
   // 金额环与额度环都复用 QuotaRing，仅数据准备方式不同
   assert.match(miniView, /import QuotaRing from '\.\/QuotaRing\.jsx'/);
-  assert.match(miniView, /<QuotaRing segments=\{balanceSegments\}/);
+  assert.match(miniView, /segments=\{\[\{ key: pid, label, frac: amountFrac\(amount\) \}\]\}/);
 });
 
 test('settings expose the mini row order editor bound to window.miniRowOrder', () => {
@@ -50,7 +49,8 @@ test('settings expose the mini row order editor bound to window.miniRowOrder', (
   // 设置窗口渲染该类型并绑定上移/下移保存
   assert.match(settingsWindow, /case 'miniRowOrder'/);
   assert.match(settingsWindow, /mini-order-btn/);
-  assert.match(settingsWindow, /order\.join\(','\)/);
+  assert.match(settingsWindow, /currentOrder\.join\(','\)/);
+  assert.match(settingsWindow, /syncMiniOrder\(list, currentOrder\)/);
 });
 
 test('shared mini ring tracks use registered gray tracks in light and Shen themes', () => {

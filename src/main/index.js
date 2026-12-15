@@ -850,7 +850,7 @@ function startSchedulerRuntime(codexRuntime) {
       }
     },
     onUsageObservation: (providerId, detail) => {
-      if (tokenSpeedRuntime) tokenSpeedRuntime.observeProvider(providerId, detail.observedAt);
+      if (tokenSpeedRuntime) tokenSpeedRuntime.observeProvider(providerId, detail.observedAt, detail);
     },
     onUsageUnavailable: (providerId, detail) => {
       if (tokenSpeedRuntime) tokenSpeedRuntime.markProviderUnavailable(providerId, detail);
@@ -1003,7 +1003,7 @@ app.whenReady().then(() => {
     scheduler,
     broadcast: broadcastToWindows,
     onUsageObservation: (providerId, detail) => {
-      if (tokenSpeedRuntime) tokenSpeedRuntime.observeProvider(providerId, detail.observedAt);
+      if (tokenSpeedRuntime) tokenSpeedRuntime.observeProvider(providerId, detail.observedAt, detail);
     }
   });
   ingestRuntime.start();

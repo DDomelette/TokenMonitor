@@ -83,6 +83,21 @@ export function buildSundayWeekTotals(days) {
   return totals;
 }
 
+// 后端 days 是稀疏数据。累计模式需要“截至每一天”的连续快照，
+// 包括没有消耗的日期和每周周六，否则跨空日期时会错误归零。
+export function buildCumulativeByDate(days, year) {
+  const cumulative = {};
+  let total = 0;
+  buildWeeks(year).forEach((week) => {
+    week.forEach((cell) => {
+      if (!cell || !cell.inYear) return;
+      total += Number(days && days[cell.date]) || 0;
+      cumulative[cell.date] = total;
+    });
+  });
+  return cumulative;
+}
+
 // 0 = 无消耗;1..4 按 value/maxDaily 四档均分(0.25 / 0.5 / 0.75)。
 export function colorLevel(value, maxDaily) {
   const v = Number(value) || 0;

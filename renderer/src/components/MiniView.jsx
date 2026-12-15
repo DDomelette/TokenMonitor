@@ -1,12 +1,12 @@
 // 迷你模式视图:Codex/Kimi 主额度窗口统一由 QuotaRing 显示单环、两段或三段;
-// DeepSeek 与 DeepSeek Harness(dsh)复用同一组件显示 DeepSeek 余额(金额环 100% = ¥100,环内为金额),
+// DeepSeek 显示账户余额；DeepSeek Harness(dsh)显示本地记录的今日费用(金额环 100% = ¥100)。
 // 右侧为各平台 Token 消耗速度(与速度卡片同源:tokensPerMinute + formatTokenRate)。
 // 行顺序可在设置窗口调整(window.miniRowOrder),按每页两行分页;
 // 行数超出一屏时向左滚动播报:离场渐隐由慢到快,播完后下一页才从右入场(由快到慢),两段不重合。
 // 顶部栏含放大/最小化/关闭三钮;整窗为系统原生拖拽区(拖动顺滑不依赖 JS);
 // 贴边吸附收起后切换为竖条速度柱(柱子越高速度越快),竖条上双击恢复完整模式。
 import React, { useEffect, useRef, useState } from 'react';
-import { useProviders, useDashboard } from '../store.js';
+import { useProviders, useDashboard, useDashboardResult } from '../store.js';
 import useTokenSpeed from '../hooks/useTokenSpeed.js';
 import { on, send, toggleMini, getEdgeDockState, getSettings } from '../api.js';
 import { PROVIDER_META, formatTokenRate, providerColor } from '../lib/token-speed-chart.js';
@@ -78,6 +78,7 @@ function SpeedStrip({ edge, rates, onRestore }) {
 export default function MiniView() {
   const providers = useProviders();
   const dashboard = useDashboard('deepseek');
+  const dshQuery = useDashboardResult('dsh');
   const speed = useTokenSpeed();
   const [dock, setDock] = useState(null);
   const lastClickAt = useRef(0);
@@ -94,10 +95,16 @@ export default function MiniView() {
   // 挂载时拉一次停靠快照(广播只在状态变化时推送),之后跟随变化
   useEffect(() => {
     let active = true;
+    let liveRevision = 0;
+    const initialRevision = liveRevision;
+    const off = on('edge-dock:state', (s) => {
+      if (!active) return;
+      liveRevision += 1;
+      setDock(s || null);
+    });
     getEdgeDockState().then((s) => {
-      if (active && s) setDock(s);
+      if (active && s && liveRevision === initialRevision) setDock(s);
     }).catch(() => {});
-    const off = on('edge-dock:state', (s) => setDock(s || null));
     return () => {
       active = false;
       if (typeof off === 'function') off();
@@ -128,12 +135,18 @@ export default function MiniView() {
   // 行顺序:启动读一次,之后跟随 settings:loaded 广播
   useEffect(() => {
     let active = true;
-    getSettings().then((s) => {
-      if (active) setRowOrder(parseRowOrder(s && s.window && s.window.miniRowOrder));
-    }).catch(() => {});
+    let liveRevision = 0;
+    const initialRevision = liveRevision;
     const off = on('settings:loaded', (s) => {
+      if (!active) return;
+      liveRevision += 1;
       setRowOrder(parseRowOrder(s && s.window && s.window.miniRowOrder));
     });
+    getSettings().then((s) => {
+      if (active && liveRevision === initialRevision) {
+        setRowOrder(parseRowOrder(s && s.window && s.window.miniRowOrder));
+      }
+    }).catch(() => {});
     return () => {
       active = false;
       if (typeof off === 'function') off();
@@ -172,20 +185,26 @@ export default function MiniView() {
   });
   const balance = dashboard && dashboard.balance;
   const balanceTotal = balance && Number(balance.total);
+  const dshTodayCost = dshQuery.value && dshQuery.value.stats && dshQuery.value.stats.cost
+    ? dshQuery.value.stats.cost.todayCost
+    : null;
 
   // 所有平台只负责准备数据；单环/两段/三段、中央读数和几何绘制统一由 QuotaRing 决定。
-  const balanceSegments = [{ key: 'balance', label: '余额', frac: amountFrac(balanceTotal) }];
-  const balanceVisual = (pid) => (
-    <QuotaRing segments={balanceSegments} color={providerColor(pid)} label={amountLabel(balanceTotal)} />
+  const amountVisual = (pid, amount, label) => (
+    <QuotaRing
+      segments={[{ key: pid, label, frac: amountFrac(amount) }]}
+      color={providerColor(pid)}
+      label={amountLabel(amount)}
+    />
   );
   const quotaVisual = (pid) => (
     <QuotaRing segments={quotaSegments(byId[pid])} color={providerColor(pid)} />
   );
   const visuals = {
-    deepseek: balanceVisual('deepseek'),
+    deepseek: amountVisual('deepseek', balanceTotal, '余额'),
     codex: quotaVisual('codex'),
     kimi: quotaVisual('kimi'),
-    dsh: balanceVisual('dsh')
+    dsh: amountVisual('dsh', dshTodayCost, '今日费用')
   };
   const rows = rowOrder.map((pid) => ({ key: pid, visual: visuals[pid] }));
   const pages = [];

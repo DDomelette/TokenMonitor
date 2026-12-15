@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { createLocalLogWatchService } = require('../src/main/core/local-log-watch-service');
 
-function harness() {
+function harness(options = {}) {
   const callbacks = [];
   const statuses = [];
   const watchers = [];
@@ -13,8 +13,12 @@ function harness() {
     capabilities: { localLog: true },
     localLogRoot() { return '/logs/' + id; }
   }));
+  if (options.kimiRoots) {
+    const kimi = providers.find((provider) => provider.id === 'kimi');
+    kimi.localLogRoots = () => options.kimiRoots();
+  }
   const fsImpl = {
-    existsSync() { return true; },
+    existsSync(root) { return options.exists ? options.exists(root) : true; },
     watch(root, options, callback) {
       const watcher = new EventEmitter();
       watcher.root = root;
@@ -69,4 +73,61 @@ test('stop closes every watcher and cancels pending callbacks', () => {
   h.service.stop();
   assert.equal(h.service.getStatus('codex').watching, false);
   assert.equal(h.service.getStatus('kimi').watching, false);
+});
+
+test('multi-root provider watches every root and reconnects only the failed root', () => {
+  const roots = ['/logs/kimi', '/logs/kimi-desktop'];
+  const h = harness({ kimiRoots: () => roots });
+  h.service.start();
+  assert.deepEqual(h.watchers.map((watcher) => watcher.root), [
+    '/logs/codex', '/logs/kimi', '/logs/kimi-desktop'
+  ]);
+  assert.equal(h.service.getStatus('kimi').delayed, false);
+
+  h.watchers[2].emit('error', new Error('desktop watch failed'));
+  assert.equal(h.service.getStatus('kimi').watching, true);
+  assert.equal(h.service.getStatus('kimi').delayed, true);
+  assert.equal(h.service.getStatus('kimi').reason, 'watch-error');
+  h.service.ensure('kimi');
+  assert.equal(h.watchers.length, 4);
+  assert.equal(h.watchers.at(-1).root, '/logs/kimi-desktop');
+  assert.equal(h.service.getStatus('kimi').delayed, false);
+});
+
+test('an unavailable optional root does not delay an available root and can appear later', () => {
+  const available = new Set(['/logs/codex', '/logs/kimi']);
+  const roots = ['/logs/kimi', '/logs/kimi-desktop'];
+  const h = harness({
+    kimiRoots: () => roots,
+    exists: (root) => available.has(root)
+  });
+  h.service.start();
+  assert.deepEqual(h.watchers.map((watcher) => watcher.root), ['/logs/codex', '/logs/kimi']);
+  assert.equal(h.service.getStatus('kimi').watching, true);
+  assert.equal(h.service.getStatus('kimi').delayed, false);
+
+  available.add('/logs/kimi-desktop');
+  h.service.ensure('kimi');
+  assert.equal(h.watchers.at(-1).root, '/logs/kimi-desktop');
+  assert.equal(h.service.getStatus('kimi').delayed, false);
+});
+
+test('multi-root ensure removes stale watchers and reports when no root exists', () => {
+  const roots = ['/logs/kimi', '/logs/kimi-desktop'];
+  const available = new Set(['/logs/codex', ...roots]);
+  const h = harness({
+    kimiRoots: () => roots,
+    exists: (root) => available.has(root)
+  });
+  h.service.start();
+  roots.pop();
+  h.service.ensure('kimi');
+  assert.equal(h.service.getStatus('kimi').watching, true);
+  assert.equal(h.watchers.filter((watcher) => watcher.root === '/logs/kimi-desktop').length, 1);
+
+  available.delete('/logs/kimi');
+  h.service.ensure('kimi');
+  assert.equal(h.service.getStatus('kimi').watching, false);
+  assert.equal(h.service.getStatus('kimi').delayed, true);
+  assert.equal(h.service.getStatus('kimi').reason, 'missing-root');
 });

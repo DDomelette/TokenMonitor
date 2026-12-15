@@ -2,7 +2,7 @@
 const { fetchQuota } = require('./quota');
 const { readCred, isExpired } = require('./auth');
 const { readWebTokens } = require('./web-session');
-const { readLocalLog, DEFAULT_ROOT } = require('./locallog');
+const { readLocalLog, resolveKimiLogRoots, DEFAULT_ROOT } = require('./locallog');
 
 module.exports = {
   id: 'kimi',
@@ -23,6 +23,10 @@ module.exports = {
 
   localLogRoot(ctx) {
     return (ctx && ctx.store && ctx.store.get('providers.kimi.localLogRoot')) || DEFAULT_ROOT();
+  },
+
+  localLogRoots(ctx) {
+    return resolveKimiLogRoots(ctx && ctx.store);
   },
 
   readLocalLog

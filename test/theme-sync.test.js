@@ -111,6 +111,32 @@ test('theme sync restores persisted mode, follows live settings/system changes, 
   assert.deepEqual(unsubscribeCalls.sort(), ['settings:loaded', 'theme:changed']);
 });
 
+test('theme sync does not let a slow initial snapshot overwrite live settings', async () => {
+  const { installThemeSync } = await loadThemeSync();
+  const media = fakeMedia(false);
+  const root = { dataset: {}, style: {}, classList: fakeClassList() };
+  const body = { dataset: {}, style: {}, classList: fakeClassList() };
+  const handlers = new Map();
+  let resolveInitial;
+  const initial = new Promise((resolve) => { resolveInitial = resolve; });
+  const cleanup = installThemeSync({
+    getSettings: () => initial,
+    on(channel, handler) { handlers.set(channel, handler); return () => {}; },
+    mediaQuery: media,
+    root,
+    body
+  });
+  handlers.get('settings:loaded')({ window: { followSystemTheme: false, darkMode: 'dark' } });
+  assert.equal(root.dataset.theme, 'dark');
+  resolveInitial({ window: { followSystemTheme: false, darkMode: 'light' } });
+  await flushEvents();
+  assert.equal(root.dataset.theme, 'dark');
+
+  handlers.get('theme:changed')('light');
+  assert.equal(root.dataset.theme, 'dark', 'theme notification must not increase the settings revision');
+  cleanup();
+});
+
 test('App installs theme synchronization once with persisted settings and system media', () => {
   const source = fs.readFileSync(
     path.resolve(__dirname, '../renderer/src/App.jsx'),

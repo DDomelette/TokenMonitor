@@ -105,6 +105,36 @@ test('grid auto-fit commits final sizes before restoring user animation', async 
   assert.equal(calls.length, 4);
 });
 
+test('grid auto-fit never publishes an overflowing shrink as its final height', async () => {
+  const { settleGridItemHeights } = await import('../renderer/src/grid/fit-height.js');
+  const applied = [];
+  let pass = 0;
+  settleGridItemHeights(
+    () => {
+      pass += 1;
+      if (pass === 1) return [{ itemEl: 'card', h: 4, cur: 7 }];
+      if (pass === 2) return [{ itemEl: 'card', h: 7, cur: 4 }];
+      return [];
+    },
+    (updates) => applied.push(...updates.map((update) => update.h))
+  );
+  assert.equal(pass, 2);
+  assert.deepEqual(applied, [4, 7]);
+  assert.equal(applied.at(-1), 7, 'the restored non-overflowing height must be last in the same task');
+});
+
+test('grid auto-fit stops after one pass when only growing', async () => {
+  const { settleGridItemHeights } = await import('../renderer/src/grid/fit-height.js');
+  let measures = 0;
+  const applied = [];
+  settleGridItemHeights(
+    () => { measures += 1; return [{ itemEl: 'card', h: 8, cur: 5 }]; },
+    (updates) => applied.push(...updates)
+  );
+  assert.equal(measures, 1);
+  assert.equal(applied.length, 1);
+});
+
 test('today-card decoration overflow is clipped outside measured content', () => {
   const fs = require('node:fs');
   const path = require('node:path');

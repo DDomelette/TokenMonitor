@@ -6,12 +6,18 @@ export default function useTokenSpeed() {
 
   useEffect(() => {
     let active = true;
+    let liveRevision = 0;
+    const initialRevision = liveRevision;
+    const unsubscribe = onTokenSpeedChanged((value) => {
+      if (!active) return;
+      liveRevision += 1;
+      setSnapshot(value);
+    });
     getTokenSpeed()
       .then((value) => {
-        if (active) setSnapshot(value);
+        if (active && liveRevision === initialRevision) setSnapshot(value);
       })
       .catch(() => {});
-    const unsubscribe = onTokenSpeedChanged((value) => setSnapshot(value));
     return () => {
       active = false;
       unsubscribe();

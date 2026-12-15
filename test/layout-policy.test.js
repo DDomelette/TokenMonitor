@@ -88,120 +88,56 @@ test('migration rebuilds default compact layout with stat cards in a row', () =>
   );
 });
 
-test('resize direction advances to the next chart preset instead of snapping back', () => {
-  assert.equal(
-    policy.presetAfterResize('model-bar', 'wide', { w: 12, h: 8 }, { w: 11, h: 8 }).name,
-    'half'
+test('resize preserves free grid dimensions instead of snapping to presets', () => {
+  assert.deepEqual(policy.constrainItemSize('model-bar', 'wide', 11, 8), { w: 11, h: 8 });
+  assert.deepEqual(policy.constrainItemSize('model-bar', 'wide', 5, 8), { w: 5, h: 8 });
+  assert.deepEqual(policy.constrainItemSize('quota-kimi', 'wide', 8, 6), { w: 8, h: 6 });
+  assert.deepEqual(policy.constrainItemSize('balance-card', 'wide', 7, 5), { w: 7, h: 5 });
+});
+
+test('free sizing only enforces registered minima and the twelve-column boundary', () => {
+  assert.deepEqual(policy.constrainItemSize('quota-kimi', 'wide', 2, 1), { w: 6, h: 5 });
+  assert.deepEqual(policy.constrainItemSize('balance-card', 'compact', 19, 2), { w: 12, h: 3 });
+  assert.deepEqual(policy.constrainItemSize('token-heatmap', 'wide', 8, 10), { w: 8, h: 10 });
+});
+
+test('width-only resize preserves the user height after runtime content growth', () => {
+  const start = { w: 6, h: 16, userSize: { w: 6, h: 8 } };
+  assert.deepEqual(
+    policy.userSizeAfterResize(start, { w: 8, h: 16 }, { w: 8, h: 16 }),
+    { w: 8, h: 8 }
   );
-  assert.equal(
-    policy.presetAfterResize('model-bar', 'wide', { w: 6, h: 8 }, { w: 5, h: 8 }).name,
-    'card'
+  assert.deepEqual(
+    policy.userSizeAfterResize(start, start, { w: 6, h: 16 }),
+    { w: 6, h: 8 }
   );
 });
 
-test('every registered preset is reachable by diagonal resize in both breakpoints', () => {
+test('only axes moved by the user update the persisted user size', () => {
+  const start = { w: 6, h: 12, userSize: { w: 6, h: 8 } };
+  assert.deepEqual(
+    policy.userSizeAfterResize(start, { w: 6, h: 5 }, { w: 6, h: 5 }),
+    { w: 6, h: 5 }
+  );
+  assert.deepEqual(
+    policy.userSizeAfterResize(start, { w: 9, h: 7 }, { w: 9, h: 7 }),
+    { w: 9, h: 7 }
+  );
+});
+
+test('every integer width is reachable for every registered component', () => {
   const registry = require('../src/renderer/js/layout/component-registry.js');
   for (const component of registry.list()) {
     for (const breakpoint of ['compact', 'wide']) {
-      const presets = component.presets[breakpoint];
-      for (const from of presets) {
-        for (const target of presets) {
-          const result = policy.presetAfterResize(
-            component.id,
-            breakpoint,
-            { w: from.w, h: from.h, preset: from.name },
-            { w: target.w, h: target.h }
-          );
-          assert.deepEqual(
-            { name: result.name, w: result.w, h: result.h },
-            { name: target.name, w: target.w, h: target.h },
-            `${component.id} ${breakpoint} ${from.name} -> ${target.name}`
-          );
-        }
+      for (let width = component.minSize.w; width <= 12; width += 1) {
+        assert.equal(
+          policy.constrainItemSize(component.id, breakpoint, width, component.minSize.h).w,
+          width,
+          `${component.id} ${breakpoint} width ${width}`
+        );
       }
     }
   }
-});
-
-test('single-axis gestures never lock or reverse the dragged axis for any component', () => {
-  const registry = require('../src/renderer/js/layout/component-registry.js');
-  for (const component of registry.list()) {
-    for (const breakpoint of ['compact', 'wide']) {
-      const presets = component.presets[breakpoint];
-      for (const from of presets) {
-        for (const target of presets) {
-          for (const axis of ['w', 'h']) {
-            if (from[axis] === target[axis]) continue;
-            const current = { w: from.w, h: from.h, [axis]: target[axis] };
-            const result = policy.presetAfterResize(
-              component.id,
-              breakpoint,
-              { w: from.w, h: from.h, preset: from.name },
-              current
-            );
-            const expectedDirection = Math.sign(target[axis] - from[axis]);
-            assert.equal(
-              Math.sign(result[axis] - from[axis]),
-              expectedDirection,
-              `${component.id} ${breakpoint} ${from.name} ${axis} -> ${target[axis]} returned ${result.name}`
-            );
-          }
-        }
-      }
-    }
-  }
-});
-
-test('heatmap can shrink and regrow between presets whose heights differ', () => {
-  const shrunk = policy.presetAfterResize(
-    'token-heatmap',
-    'wide',
-    { w: 12, h: 10, preset: 'full' },
-    { w: 6, h: 10 }
-  );
-  assert.deepEqual(shrunk, { name: 'half', w: 6, h: 11 });
-
-  const regrown = policy.presetAfterResize(
-    'token-heatmap',
-    'wide',
-    { w: 6, h: 11, preset: 'half' },
-    { w: 12, h: 11 }
-  );
-  assert.deepEqual(regrown, { name: 'full', w: 12, h: 10 });
-
-  const shortened = policy.presetAfterResize(
-    'token-heatmap',
-    'wide',
-    { w: 6, h: 11, preset: 'half' },
-    { w: 6, h: 10 }
-  );
-  assert.deepEqual(shortened, { name: 'full', w: 12, h: 10 });
-});
-
-test('auto-fit height does not distort width-only resize direction or preset identity', () => {
-  const fromHalf = policy.presetAfterResize(
-    'quota-kimi',
-    'wide',
-    { w: 6, h: 16, preset: 'half' },
-    { w: 12, h: 16 }
-  );
-  assert.deepEqual(fromHalf, { name: 'full', w: 12, h: 7 });
-
-  const inferredHalf = policy.presetAfterResize(
-    'quota-kimi',
-    'wide',
-    { w: 6, h: 8 },
-    { w: 12, h: 8 }
-  );
-  assert.deepEqual(inferredHalf, { name: 'full', w: 12, h: 7 });
-
-  const noOp = policy.presetAfterResize(
-    'quota-kimi',
-    'wide',
-    { w: 6, h: 16, preset: 'half' },
-    { w: 6, h: 16 }
-  );
-  assert.deepEqual(noOp, { name: 'half', w: 6, h: 7 });
 });
 
 test('migration preserves compact component order', () => {
@@ -240,7 +176,7 @@ test('validation removes unknown and duplicate ids but restores missing records'
   assert.equal(new Set(result.items.map((item) => item.id)).size, 11);
 });
 
-test('validation commits legal preset geometry and resolves overlap', () => {
+test('validation preserves legal free geometry and resolves overlap', () => {
   const result = policy.validateLayout('wide', {
     columns: 12,
     items: [
@@ -252,8 +188,8 @@ test('validation commits legal preset geometry and resolves overlap', () => {
   });
 
   const fee = result.items.find((item) => item.id === 'balance-card');
-  assert.equal(fee.preset, 'wide');
-  assert.deepEqual({ w: fee.w, h: fee.h }, { w: 6, h: 4 });
+  assert.equal(fee.preset, undefined);
+  assert.deepEqual({ x: fee.x, w: fee.w, h: fee.h }, { x: 1, w: 11, h: 5 });
   assert.ok(result.items.every((item) => item.x + item.w <= 12));
 
   for (let i = 0; i < result.items.length; i += 1) {
@@ -261,6 +197,21 @@ test('validation commits legal preset geometry and resolves overlap', () => {
       assert.equal(policy.overlaps(result.items[i], result.items[j]), false);
     }
   }
+});
+
+test('actual dimensions override stale preset markers without resetting version eight layouts', () => {
+  const layout = {
+    columns: 12,
+    items: [
+      { id: 'quota-kimi', x: 0, y: 3, w: 8, h: 6, preset: 'half' },
+      { id: 'balance-card', x: 9, y: 20, w: 7, h: 5, preset: 'wide' }
+    ]
+  };
+  const state = policy.validateState({ version: 8, wide: layout, compact: layout }, {});
+  const kimi = state.wide.items.find((item) => item.id === 'quota-kimi');
+  const fee = state.compact.items.find((item) => item.id === 'balance-card');
+  assert.deepEqual(kimi, { id: 'quota-kimi', x: 0, y: 3, w: 8, h: 6 });
+  assert.deepEqual(fee, { id: 'balance-card', x: 5, y: 20, w: 7, h: 5 });
 });
 
 test('one malformed breakpoint does not reset the other', () => {

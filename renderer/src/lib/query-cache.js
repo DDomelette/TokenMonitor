@@ -1,7 +1,12 @@
 // 按键共享请求和订阅。失效期间到达的旧响应不提交,有订阅者时补取最新数据。
 // 相同内容的响应保留旧引用且不通知,避免后台轮询触发无意义的图表重绘。
-export function createQueryCache(load) {
+export function createQueryCache(load, options = {}) {
   const entries = new Map();
+  const retryDelays = Array.isArray(options.retryDelays)
+    ? options.retryDelays.filter((delay) => Number.isFinite(delay) && delay >= 0)
+    : [1000, 5000, 15000];
+  const setTimer = options.setTimeout || setTimeout;
+  const clearTimer = options.clearTimeout || clearTimeout;
 
   function sameValue(left, right) {
     if (Object.is(left, right)) return true;
@@ -16,49 +21,133 @@ export function createQueryCache(load) {
 
   function entryFor(key) {
     if (!entries.has(key)) {
-      entries.set(key, { value: null, hasValue: false, stale: true, revision: 0, pending: null, listeners: new Set() });
+      entries.set(key, {
+        value: null,
+        hasValue: false,
+        stale: true,
+        revision: 0,
+        pending: null,
+        error: null,
+        retryAttempt: 0,
+        retryTimer: null,
+        listeners: new Set(),
+        stateListeners: new Set(),
+        state: { value: null, hasValue: false, loading: false, error: null, retryAttempt: 0 }
+      });
     }
     return entries.get(key);
+  }
+
+  function hasConsumers(entry) {
+    return entry.listeners.size > 0 || entry.stateListeners.size > 0;
+  }
+
+  function publishState(entry) {
+    entry.state = {
+      value: entry.value,
+      hasValue: entry.hasValue,
+      loading: Boolean(entry.pending),
+      error: entry.error,
+      retryAttempt: entry.retryAttempt
+    };
+    entry.stateListeners.forEach((listener) => listener());
+  }
+
+  function cancelRetry(entry) {
+    if (entry.retryTimer !== null) clearTimer(entry.retryTimer);
+    entry.retryTimer = null;
+  }
+
+  function release(entry) {
+    if (!hasConsumers(entry)) cancelRetry(entry);
+  }
+
+  function scheduleRetry(entry, key) {
+    if (!hasConsumers(entry) || entry.pending || !entry.stale || entry.retryTimer !== null) return;
+    const delay = retryDelays[entry.retryAttempt - 1];
+    if (!Number.isFinite(delay)) return;
+    entry.retryTimer = setTimer(() => {
+      entry.retryTimer = null;
+      if (hasConsumers(entry)) request(key);
+    }, delay);
   }
 
   function request(key) {
     const entry = entryFor(key);
     if (entry.pending) return entry.pending;
     if (!entry.stale) return Promise.resolve();
+    cancelRetry(entry);
     const revision = entry.revision;
+    entry.error = null;
+    let failed = false;
     entry.pending = Promise.resolve().then(() => load(key)).then((value) => {
       if (revision !== entry.revision) return;
       const unchanged = entry.hasValue && sameValue(entry.value, value);
       entry.hasValue = true;
       entry.stale = false;
+      entry.error = null;
+      entry.retryAttempt = 0;
       if (!unchanged) {
         entry.value = value;
         entry.listeners.forEach((listener) => listener());
       }
-    }).catch(() => {
-      // 保留上次成功值,下一次变化或重新订阅时再尝试。
+    }).catch((error) => {
+      if (revision !== entry.revision) return;
+      failed = true;
+      entry.error = error && error.message ? error.message : String(error || '读取失败');
+      entry.retryAttempt += 1;
+      // 保留上次成功值；状态订阅会区分旧数据与首次加载失败。
     }).finally(() => {
       entry.pending = null;
-      if (revision !== entry.revision && entry.listeners.size) request(key);
+      if (revision !== entry.revision) {
+        if (hasConsumers(entry)) request(key);
+        return;
+      }
+      publishState(entry);
+      if (failed) scheduleRetry(entry, key);
     });
+    publishState(entry);
     return entry.pending;
   }
 
   return {
     read(key) { return entryFor(key).value; },
+    readState(key) { return entryFor(key).state; },
     request,
+    retry(key) {
+      const entry = entryFor(key);
+      entry.stale = true;
+      entry.revision += 1;
+      entry.retryAttempt = 0;
+      cancelRetry(entry);
+      return request(key);
+    },
     subscribe(key, listener) {
       const entry = entryFor(key);
       entry.listeners.add(listener);
       request(key);
-      return () => entry.listeners.delete(listener);
+      return () => {
+        entry.listeners.delete(listener);
+        release(entry);
+      };
+    },
+    subscribeState(key, listener) {
+      const entry = entryFor(key);
+      entry.stateListeners.add(listener);
+      request(key);
+      return () => {
+        entry.stateListeners.delete(listener);
+        release(entry);
+      };
     },
     invalidate(matches = () => true) {
       entries.forEach((entry, key) => {
         if (!matches(key)) return;
         entry.stale = true;
         entry.revision += 1;
-        if (entry.listeners.size) request(key);
+        entry.retryAttempt = 0;
+        cancelRetry(entry);
+        if (hasConsumers(entry)) request(key);
       });
     }
   };

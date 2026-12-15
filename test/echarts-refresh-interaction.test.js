@@ -33,7 +33,7 @@ test('date-driven charts share the usage query and advance at Beijing midnight',
   for (const file of ['components/ChartWidget.jsx', 'components/ProviderBar.jsx']) {
     const source = readRenderer(file);
     assert.match(source, /const today = useBeijingDayKey\(\)/, file);
-    assert.match(source, /useUsageCharts\(\{ days, today \}\)/, file);
+    assert.match(source, /useUsageChartsResult\(\{ days, today \}\)/, file);
     const dependencies = source.match(/\[([^\]]*today[^\]]*)\]\)/);
     assert.ok(dependencies, file + ' must refresh chart data after the Beijing day changes');
     assert.match(dependencies[1], /\btheme\b/, file + ' must also refresh chart colors after a theme change');
