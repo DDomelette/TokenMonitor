@@ -44,12 +44,20 @@ export function ChartRangeToolbar() {
   const data = useUsageCharts({ days, today });
   const [historyDays, setHistoryDays] = useState(null);
   useEffect(() => {
+    let liveRevision = 0;
+    const initialRevision = liveRevision;
     const readRetention = (settings) => {
       const value = Number(settings && settings.data && settings.data.historyDays);
       setHistoryDays(Number.isInteger(value) && value > 0 ? value : null);
     };
-    getSettings().then(readRetention).catch(() => {});
-    return on('settings:loaded', readRetention);
+    const unsubscribe = on('settings:loaded', (settings) => {
+      liveRevision += 1;
+      readRetention(settings);
+    });
+    getSettings().then((settings) => {
+      if (liveRevision === initialRevision) readRetention(settings);
+    }).catch(() => {});
+    return unsubscribe;
   }, []);
   const needsHistory = Number.isInteger(historyDays) && historyDays < days;
   return (

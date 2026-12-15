@@ -2,9 +2,10 @@
 // 所有色阶由 palette.css 注册，主题切换无需重建网格或中断 Tooltip。
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useHeatmap } from '../store.js';
+import { useHeatmapResult } from '../store.js';
+import QueryError from './QueryError.jsx';
 import { SHEN } from '../shen-assets.js';
-import { buildSundayWeekTotals, buildWeeks, blockCount, colorLevel, formatToken, sundayWeekKey } from '../lib/heatmap.js';
+import { buildCumulativeByDate, buildSundayWeekTotals, buildWeeks, blockCount, colorLevel, formatToken, sundayWeekKey } from '../lib/heatmap.js';
 import { clampToWindow, resolveVerticalFlip } from '../lib/floating-layer.js';
 import {
   createLocalCalendarClock,
@@ -33,12 +34,14 @@ function dateLabel(date) {
   return month + '月' + day + '日';
 }
 
-export default function TokenHeatmap({ provider = 'all', year: requestedYear }) {
+export default function TokenHeatmap({ provider = 'all', year: requestedYear, onContentChange }) {
   const [clockDate, setClockDate] = useState(() => new Date());
   const year = resolveHeatmapYear(requestedYear, clockDate);
   const [selProvider, setSelProvider] = useState(provider);
   const [mode, setMode] = useState('daily');
-  const data = useHeatmap({ provider: selProvider, year }) || EMPTY_HEATMAP;
+  const query = useHeatmapResult({ provider: selProvider, year });
+  const data = query.value || EMPTY_HEATMAP;
+  const initialLoading = query.loading && !query.hasValue;
   const [boxWidth, setBoxWidth] = useState(0);
   const [tip, setTip] = useState(null);
   const rootRef = useRef(null);
@@ -51,8 +54,17 @@ export default function TokenHeatmap({ provider = 'all', year: requestedYear }) 
     const clock = createLocalCalendarClock({
       onChange: (date) => setClockDate(date)
     });
-    return () => clock.stop();
+    return () => {
+      clock.stop();
+      Object.keys(tipTimers.current).forEach((key) => clearTimeout(tipTimers.current[key]));
+      tipTimers.current = { settle: null, hide: null, fade: null };
+      pendingTip.current = null;
+    };
   }, []);
+
+  useEffect(() => {
+    if (onContentChange) onContentChange();
+  }, [data, query.error, initialLoading, mode, selProvider, onContentChange]);
 
   // 以容器宽度为准(grid 内板块可被拖窄),而不是窗口宽度
   useEffect(() => {
@@ -98,17 +110,8 @@ export default function TokenHeatmap({ provider = 'all', year: requestedYear }) 
   const weekTotals = useMemo(() => buildSundayWeekTotals(days), [days]);
   const maxWeek = Math.max(0, ...Object.values(weekTotals));
 
-  // 累计模式:从年初逐日累加
-  const cumByDate = useMemo(() => {
-    const sorted = Object.keys(days).filter((d) => d.startsWith(year + '-')).sort();
-    const cum = {};
-    let acc = 0;
-    sorted.forEach((d) => {
-      acc += Number(days[d]) || 0;
-      cum[d] = acc;
-    });
-    return cum;
-  }, [days, year]);
+  // 累计模式:从年初逐日累加，并为无消耗日期延续前一个累计值。
+  const cumByDate = useMemo(() => buildCumulativeByDate(days, year), [days, year]);
   const maxCum = Math.max(0, ...Object.values(cumByDate));
 
   // 头部总量:当前可视视图的总消耗。
@@ -123,10 +126,9 @@ export default function TokenHeatmap({ provider = 'all', year: requestedYear }) 
     return sum;
   }, [visibleWeeks, days]);
   const lastVisibleDate = end > start ? lastInYearDate(end - 1) : null;
-  const headTotal =
-    mode === 'cumulative' && lastVisibleDate && cumByDate[lastVisibleDate]
-      ? cumByDate[lastVisibleDate]
-      : viewTotal;
+  const headTotal = mode === 'cumulative' && lastVisibleDate
+    ? cumByDate[lastVisibleDate] || 0
+    : viewTotal;
 
   // 取某列用于每周/累计的日期(该列最后一个 inYear 格)
   function lastInYearDate(col) {
@@ -399,6 +401,8 @@ export default function TokenHeatmap({ provider = 'all', year: requestedYear }) 
           : selProvider !== 'all' && selProvider !== 'deepseek' ? <span className="heatmap-local-only">仅本机</span> : null}
         <span className="heatmap-total" title="当前视图总消耗">共 {formatToken(headTotal)} Token</span>
       </div>
+      <QueryError error={query.error} hasValue={query.hasValue} onRetry={query.retry} />
+      {initialLoading ? <div className="embed-empty" role="status">用量数据加载中…</div> : null}
       {mode === 'daily' ? renderDaily() : null}
       {mode === 'weekly' ? renderWeekly() : null}
       {mode === 'cumulative' ? renderCumulative() : null}

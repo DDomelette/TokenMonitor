@@ -21,17 +21,7 @@ export function applyIsolatedResize(engine, node, options) {
   return true;
 }
 
-// 最大尺寸直接由注册表预设推导。自动撑高可能高于预设，只有用户继续
-// 放大已超过上限的轴才提示，避免正常横向缩放被既有内容高度误报。
-export function isResizeBeyondLimits(component, breakpoint, start, current) {
-  const presets = component && component.presets && component.presets[breakpoint];
-  if (!presets || !presets.length || !start || !current) return false;
-
-  const maxW = Math.max(...presets.map((preset) => preset.w));
-  const maxH = Math.max(...presets.map((preset) => preset.h));
-  return (current.w > maxW && current.w > start.w)
-    || (current.h > maxH && current.h > start.h);
-}
+// GridStack 负责列边界和注册表最小尺寸；预设不再充当最大尺寸限制。
 
 export function createResizeIsolatedEngine(GridStack) {
   return class ResizeIsolatedEngine extends GridStack.Engine {

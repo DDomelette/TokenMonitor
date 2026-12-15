@@ -133,7 +133,8 @@ test('TokenHeatmap derives its live year and today column from the calendar cloc
   assert.match(source, /useState\(\(\)\s*=>\s*new Date\(\)\)/);
   assert.match(source, /createLocalCalendarClock\(\{/);
   assert.match(source, /onChange:[\s\S]*setClockDate/);
-  assert.match(source, /return \(\) => clock\.stop\(\)/);
+  assert.match(source, /return \(\) => \{\s*clock\.stop\(\)/);
+  assert.match(source, /tipTimers\.current = \{ settle: null, hide: null, fade: null \}/);
   assert.match(source, /resolveHeatmapYear\(requestedYear, clockDate\)/);
   assert.match(source, /localDayKey\(clockDate\)/);
   assert.match(source, /findDayColumn\(weeks, todayKey\)/);

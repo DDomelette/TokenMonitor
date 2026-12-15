@@ -5,7 +5,7 @@ const { UsageFetcher: DefaultUsageFetcher } = require('../../../providers/deepse
 const { tokenExpiryMs: defaultTokenExpiryMs, DEFAULT_AUTH_PATH } = require('../../../providers/codex/auth');
 const { parseRolloutLine, DEFAULT_ROOT: defaultCodexRoot, MATCH: codexMatch } = require('../../../providers/codex/locallog');
 const { DEFAULT_CRED_PATH } = require('../../../providers/kimi/auth');
-const { parseWireLine, DEFAULT_ROOT: defaultKimiRoot, MATCH: kimiMatch } = require('../../../providers/kimi/locallog');
+const { parseWireLine, DEFAULT_ROOTS: defaultKimiRoots, MATCH: kimiMatch } = require('../../../providers/kimi/locallog');
 const { findMatchingFiles, readJsonlSample } = require('../readonly-log');
 const { httpGet: defaultHttpGet } = require('../../../core/http');
 
@@ -155,8 +155,22 @@ async function safeProxy(getProxyUrl, readStore) {
   }
 }
 
-function sessionResult(root, match, fsApi, pathApi) {
-  const files = findMatchingFiles({ root, match, fs: fsApi, path: pathApi });
+function findMatchingFilesAcrossRoots(roots, match, fsApi, pathApi) {
+  const files = [];
+  const seen = new Set();
+  const list = Array.isArray(roots) ? roots : [roots];
+  for (const root of list) {
+    for (const file of findMatchingFiles({ root, match, fs: fsApi, path: pathApi })) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      files.push(file);
+    }
+  }
+  return files;
+}
+
+function sessionResult(roots, match, fsApi, pathApi) {
+  const files = findMatchingFilesAcrossRoots(roots, match, fsApi, pathApi);
   if (!files.length) {
       return { status: 'fail', summary: 'No readable local session log was found', errorCode: 'LOCAL_LOG_NOT_FOUND', metadata: { matchingFiles: 0 } };
   }
@@ -166,8 +180,8 @@ function sessionResult(root, match, fsApi, pathApi) {
   return { status: 'pass', summary: 'Local session logs are readable', metadata: { matchingFiles: files.length } };
 }
 
-function localLogResult(root, match, parser, fsApi, pathApi) {
-  const files = findMatchingFiles({ root, match, fs: fsApi, path: pathApi });
+function localLogResult(roots, match, parser, fsApi, pathApi) {
+  const files = findMatchingFilesAcrossRoots(roots, match, fsApi, pathApi);
   if (!files.length) {
     return { status: 'fail', summary: 'No readable local session log was found', errorCode: 'LOCAL_LOG_NOT_FOUND', metadata: { matchingFiles: 0, sampledLines: 0, parsedRecords: 0 } };
   }
@@ -238,7 +252,11 @@ function createProviderChecks(dependencies = {}) {
   const codexAuthPath = safePath(configuredCodexAuthPath, DEFAULT_AUTH_PATH);
   const codexSessionsRoot = safePath(configuredCodexSessionsRoot || safeSynchronousStoreValue(readStore, 'providers.codex.localLogRoot'), defaultCodexRoot);
   const kimiCredPath = safePath(configuredKimiCredPath, DEFAULT_CRED_PATH);
-  const kimiSessionsRoot = safePath(configuredKimiSessionsRoot || safeSynchronousStoreValue(readStore, 'providers.kimi.localLogRoot'), defaultKimiRoot);
+  const customKimiSessionsRoot = safePath(
+    configuredKimiSessionsRoot || safeSynchronousStoreValue(readStore, 'providers.kimi.localLogRoot'),
+    ''
+  );
+  const kimiSessionsRoot = customKimiSessionsRoot ? [customKimiSessionsRoot] : defaultKimiRoots();
 
   function deepseekApiKey() {
     return safeConfiguredValue(configuredApiKey, readStore, 'providers.deepseek.apiKey');

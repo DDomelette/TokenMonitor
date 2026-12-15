@@ -1,6 +1,7 @@
 // DSH 平台仪表盘数据(纯函数,无 electron 依赖,可单测)。
 // 输入为 store 键 'usageDaily' / 'usageDailyCost' 中 dsh: 前缀的日聚合,
 // 输出与 deepseek stats 同构的最小结构,供 get:dashboard 复用 buildCurvePoints。
+const { beijingDayKey } = require('./beijing-calendar');
 
 // 与 telemetrylog.MATCH 一致的日期形态校验:拒绝 usage-2026-13-99 之类非法日期键。
 const DAY_KEY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
@@ -23,17 +24,22 @@ function dshDailyList(aggregate, pickTotal) {
   return out;
 }
 
-function buildDshDashboard(usageDaily, usageDailyCost, usageDailyPush = {}, usageDailyCostPush = {}) {
+function buildDshDashboard(usageDaily, usageDailyCost, usageDailyPush = {}, usageDailyCostPush = {}, today = beijingDayKey()) {
   const tokenDaily = dshDailyList(mergeDshKeys(usageDaily, usageDailyPush), (v) => Number(v && v.total));
   const costDaily = dshDailyList(mergeDshCosts(usageDailyCost, usageDailyCostPush), (v) => Number(v));
   let token = 0;
   let cost = 0;
   tokenDaily.forEach((d) => { token += d.total; });
   costDaily.forEach((d) => { cost += d.total; });
+  const todayToken = tokenDaily.find((d) => d.date === today);
+  const todayCost = costDaily.find((d) => d.date === today);
   return {
     tokenDaily,
     costDaily,
-    aggregate: { token, cost }
+    aggregate: { token, cost },
+    // 与 DeepSeek stats 的费用/Token 汇总字段对齐，供迷你窗展示今日实际消耗。
+    token: { todayTokens: todayToken ? todayToken.total : 0 },
+    cost: { todayCost: todayCost ? todayCost.total : 0 }
   };
 }
 

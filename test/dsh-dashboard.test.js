@@ -30,6 +30,20 @@ test('buildDshDashboard sorts dsh rows by date ascending and sums the aggregate'
   assert.deepEqual(out.aggregate, { token: 1000, cost: 1 });
 });
 
+test('dsh dashboard exposes the current Beijing day cost separately from its historical total', () => {
+  const out = buildDshDashboard(
+    { 'dsh:2026-12-14': { total: 10 }, 'dsh:2026-12-15': { total: 20 } },
+    { 'dsh:2026-12-14': 1.25, 'dsh:2026-12-15': 2.75 },
+    {}, {}, '2026-12-15'
+  );
+  assert.equal(out.cost.todayCost, 2.75);
+  assert.equal(out.token.todayTokens, 20);
+  assert.deepEqual(out.aggregate, { token: 30, cost: 4 });
+
+  const historyOnly = buildDshDashboard({}, { 'dsh:2026-12-14': 1.25 }, {}, {}, '2026-12-15');
+  assert.equal(historyOnly.cost.todayCost, 0);
+});
+
 test('buildDshDashboard ignores non-dsh prefixes and malformed date keys', () => {
   const out = buildDshDashboard(
     {

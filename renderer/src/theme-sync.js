@@ -46,6 +46,8 @@ export function installThemeSync(options) {
   let settings = null;
   let systemDark = !!(mediaQuery && mediaQuery.matches);
   let currentTheme = null;
+  let settingsRevision = 0;
+  const initialSettingsRevision = settingsRevision;
   const unsubscribers = [];
 
   function commit(theme) {
@@ -69,6 +71,7 @@ export function installThemeSync(options) {
   if (typeof on === 'function') {
     const offSettings = on('settings:loaded', (nextSettings) => {
       if (disposed) return;
+      settingsRevision += 1;
       settings = nextSettings || {};
       recompute();
     });
@@ -108,12 +111,12 @@ export function installThemeSync(options) {
     Promise.resolve()
       .then(() => getSettings())
       .then((persistedSettings) => {
-        if (disposed) return;
+        if (disposed || settingsRevision !== initialSettingsRevision) return;
         settings = persistedSettings || {};
         recompute();
       })
       .catch(() => {
-        if (disposed) return;
+        if (disposed || settingsRevision !== initialSettingsRevision) return;
         settings = {};
         recompute();
       });

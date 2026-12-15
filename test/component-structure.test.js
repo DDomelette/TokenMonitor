@@ -8,7 +8,7 @@ async function loadResizeEngine() {
   return import('../renderer/src/grid/resize-engine.js');
 }
 
-test('similar components inherit one structure from the registry', () => {
+test('registered components declare intrinsic or flexible sizing', () => {
   const cards = ['balance-card', 'today-cost-card', 'cache-rate-card'].map(registry.get);
   cards.forEach((card) => {
     assert.deepEqual(card.minSize, { w: 4, h: 3 });
@@ -16,7 +16,7 @@ test('similar components inherit one structure from the registry', () => {
     assert.equal(card.itemClass, 'fee-card-widget');
     assert.equal(card.surfaceClass, 'fee-card-surface');
     assert.equal(card.showTitle, true);
-    assert.equal(card.autoFit, true);
+    assert.equal(card.sizing, 'intrinsic');
   });
 
   const quotas = ['quota-codex', 'quota-kimi'].map(registry.get);
@@ -25,6 +25,11 @@ test('similar components inherit one structure from the registry', () => {
     assert.equal(quota.renderer, 'quota');
     assert.equal(quota.requiresProvider, true);
     assert.equal(quota.surfaceClass, 'embed-surface');
+    assert.equal(quota.sizing, 'intrinsic');
+  });
+
+  registry.list().filter((component) => component.sizing === 'flexible').forEach((chart) => {
+    assert.equal(chart.minBodyHeight, 80);
   });
 });
 
@@ -44,7 +49,7 @@ test('Dashboard consumes registered structure instead of per-id layout lists', (
   );
   assert.match(source, /RegisteredWidgetBody/);
   assert.match(source, /getComponent\(item\.id\)/);
-  assert.match(source, /component\.autoFit/);
+  assert.match(source, /component\.sizing/);
   assert.match(source, /engineClass: DashboardGridEngine/);
   ['LABELS', 'FEE_IDS', 'QUOTA_IDS', 'EMBED_IDS', 'CHART_IDS', 'MIN_SIZES'].forEach((name) => {
     assert.doesNotMatch(source, new RegExp(`const\\s+${name}\\s*=`), name);
@@ -101,26 +106,7 @@ test('ordinary drag operations still use the native GridStack engine', async () 
   assert.equal(engine.moveNodeCheck({}, { x: 2, y: 3 }), 'native-move');
 });
 
-test('resize limit feedback derives maximum dimensions from registered presets', async () => {
-  const { isResizeBeyondLimits } = await loadResizeEngine();
-  const card = registry.get('balance-card');
-  const chart = registry.get('model-bar');
-
-  assert.equal(isResizeBeyondLimits(card, 'wide', { w: 4, h: 4 }, { w: 6, h: 4 }), false);
-  assert.equal(isResizeBeyondLimits(card, 'wide', { w: 4, h: 4 }, { w: 7, h: 4 }), true);
-  assert.equal(isResizeBeyondLimits(chart, 'wide', { w: 12, h: 8 }, { w: 12, h: 10 }), false);
-  assert.equal(isResizeBeyondLimits(chart, 'wide', { w: 12, h: 8 }, { w: 12, h: 11 }), true);
-});
-
-test('automatic content height does not cause a false resize limit warning', async () => {
-  const { isResizeBeyondLimits } = await loadResizeEngine();
-  const card = registry.get('balance-card');
-
-  assert.equal(isResizeBeyondLimits(card, 'wide', { w: 4, h: 5 }, { w: 6, h: 5 }), false);
-  assert.equal(isResizeBeyondLimits(card, 'wide', { w: 4, h: 5 }, { w: 4, h: 6 }), true);
-});
-
-test('editing hides arrow images and exposes registered-size feedback', () => {
+test('Dashboard commits free sizes without preset-limit feedback', () => {
   const styles = fs.readFileSync(path.resolve(__dirname, '../renderer/src/styles.css'), 'utf8');
   const dashboard = fs.readFileSync(
     path.resolve(__dirname, '../renderer/src/components/Dashboard.jsx'),
@@ -128,10 +114,11 @@ test('editing hides arrow images and exposes registered-size feedback', () => {
   );
 
   assert.match(styles, /\.ui-resizable-handle\s*\{[^}]*background-image:\s*none/s);
-  assert.match(styles, /\.is-resize-invalid/);
-  assert.match(styles, /\.resize-limit-feedback/);
-  assert.match(dashboard, /isResizeBeyondLimits/);
-  assert.match(dashboard, /超过最大尺寸/);
+  assert.match(dashboard, /constrainItemSize/);
+  assert.match(dashboard, /userSizeAfterResize/);
+  assert.match(dashboard, /node\.userSize/);
+  assert.doesNotMatch(dashboard, /presetAfterResize|isResizeBeyondLimits|resize-limit-feedback/);
+  assert.doesNotMatch(styles, /is-resize-invalid|resize-limit-feedback/);
 });
 
 test('editing clips content inside card boundaries even when themes allow decorative overflow', () => {

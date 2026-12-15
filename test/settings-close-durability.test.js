@@ -260,9 +260,13 @@ test('settings save error remains visible while any failed key is still pending'
   );
 
   assert.match(source, /var failedSaveKeys = Object\.create\(null\);/);
+  const success = source.match(/onSuccess:\s*function \(key, value\) \{([\s\S]*?)onError:/);
+  assert.ok(success);
+  assert.match(success[1], /delete failedSaveKeys\[key\];/);
+  assert.match(success[1], /clearLocalDirty\(key, value\);/);
   assert.match(
-    source,
-    /onSuccess:\s*function \(key\) \{\s*delete failedSaveKeys\[key\];\s*if \(Object\.keys\(failedSaveKeys\)\.length === 0\) \{\s*showSaveError\(''\);\s*\}\s*\}/
+    success[1],
+    /if \(Object\.keys\(failedSaveKeys\)\.length === 0\) \{\s*showSaveError\(''\);\s*\}/
   );
   assert.match(
     source,

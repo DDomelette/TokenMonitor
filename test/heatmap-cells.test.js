@@ -5,6 +5,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
 const {
+  buildCumulativeByDate,
   buildSundayWeekTotals,
   buildWeeks,
   colorLevel,
@@ -98,6 +99,20 @@ test('every weekly total equals the sum of the seven daily cells in that rendere
     );
     assert.equal(totals[key] || 0, expected, key);
   });
+});
+
+test('cumulative values continue through ordinary empty dates and across rendered week boundaries', () => {
+  const cumulative = buildCumulativeByDate({
+    '2026-12-01': 100,
+    '2026-12-14': 50
+  }, 2026);
+  assert.equal(cumulative['2026-12-01'], 100);
+  assert.equal(cumulative['2026-12-02'], 100);
+  assert.equal(cumulative['2026-12-13'], 100);
+  assert.equal(cumulative['2026-12-14'], 150);
+  assert.equal(cumulative['2026-12-19'], 150);
+  assert.equal(cumulative['2026-12-31'], 150);
+  assert.equal(cumulative['2026-01-01'], 0);
 });
 
 test('colorLevel maps four quartiles plus zero', () => {

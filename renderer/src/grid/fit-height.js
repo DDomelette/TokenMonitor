@@ -28,3 +28,14 @@ export function applyGridItemHeights(grid, host, updates) {
     if (restoreAnimation) grid.setAnimation(true, true);
   }
 }
+
+// 缩小探测可能立刻产生新的溢出。必须在同一次 JavaScript 任务内再测一次并恢复，
+// 让浏览器只能绘制最终稳定高度，不能把中间的缩小帧展示出来。
+export function settleGridItemHeights(measure, apply) {
+  for (let pass = 0; pass < 2; pass += 1) {
+    const updates = measure();
+    if (!updates.length) return;
+    apply(updates);
+    if (!updates.some((update) => update.h < update.cur)) return;
+  }
+}

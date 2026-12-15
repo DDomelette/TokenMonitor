@@ -129,8 +129,9 @@ test('Dashboard fresh mount rebuilds both layouts and cleanup cannot write the o
     source,
     /return \(\) => \{[\s\S]*?grid\.off\('change'\);[\s\S]*?grid\.destroy\(false\);/
   );
-  assert.doesNotMatch(
-    source,
-    /return \(\) => \{[\s\S]*?send\('settings:update', \{ key: 'layout'/
+  const gridCleanup = source.match(
+    /return \(\) => \{\s*grid\.off\('change'\);[\s\S]*?grid\.destroy\(false\);[\s\S]*?\n    \};/
   );
+  assert.ok(gridCleanup, 'GridStack cleanup must remain present');
+  assert.doesNotMatch(gridCleanup[0], /send\('settings:update', \{ key: 'layout'/);
 });

@@ -14,12 +14,16 @@ export default function TitleBar({ editing, layoutLocked, onToggleLayoutEdit }) 
 
   useEffect(() => {
     let mounted = true;
-    windowDrag.isMaximized().then((value) => {
-      if (mounted) setMaximized(Boolean(value));
-    }).catch(() => {});
+    let liveRevision = 0;
+    const initialRevision = liveRevision;
     const offState = windowDrag.onState((value) => {
-      if (mounted) setMaximized(Boolean(value));
+      if (!mounted) return;
+      liveRevision += 1;
+      setMaximized(Boolean(value));
     });
+    windowDrag.isMaximized().then((value) => {
+      if (mounted && liveRevision === initialRevision) setMaximized(Boolean(value));
+    }).catch(() => {});
     const onMove = (event) => {
       // 还原过程中窗口会在静止光标下移动,产生 buttons=0 的 hover 事件;
       // 只有左键仍按住时才更新拖拽位置,避免窗口被后续 hover 突然拉走。

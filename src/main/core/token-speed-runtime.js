@@ -10,6 +10,7 @@ const { createLocalLogWatchService } = require('./local-log-watch-service');
 
 const PERSIST_INTERVAL_MS = 60000;
 const STORAGE_KEY = 'tokenSpeedRuntime';
+const KIMI_DESKTOP_BASELINE_KEY = 'tokenSpeedMigrations.kimiDesktopLogRoot';
 
 function readObservation(store, providerId, at) {
   const dayKey = localDayStr(at);
@@ -46,6 +47,7 @@ function createTokenSpeedRuntime(options = {}) {
   let sampleTimer = null;
   let persistTimer = null;
   let settings = normalizeTokenSpeedSettings(store.get('data.tokenSpeed'));
+  const initializingProviders = new Set();
 
   function getSnapshot() {
     if (!enabled) {
@@ -116,9 +118,13 @@ function createTokenSpeedRuntime(options = {}) {
     enabled = true;
     const at = now();
     const hydrated = tracker.hydrate(store.get(STORAGE_KEY), at);
+    initializingProviders.clear();
+    // 老版本已有速度历史,但从未包含当前客户端目录;升级后的首轮补扫同样只建基线。
+    if (store.get(KIMI_DESKTOP_BASELINE_KEY) !== true) initializingProviders.add('kimi');
     if (!hydrated) {
       tracker.clear();
       store.delete(STORAGE_KEY);
+      PROVIDER_IDS.forEach((providerId) => initializingProviders.add(providerId));
     }
     PROVIDER_IDS.forEach((providerId) => {
       const observation = readObservation(store, providerId, at);
@@ -140,6 +146,7 @@ function createTokenSpeedRuntime(options = {}) {
     stopTimers();
     watchService.stop();
     tracker.clear();
+    initializingProviders.clear();
     store.delete(STORAGE_KEY);
     enabled = false;
     broadcastSnapshot();
@@ -168,9 +175,19 @@ function createTokenSpeedRuntime(options = {}) {
     applySettings();
   }
 
-  function observeProvider(providerId, observedAt = now()) {
+  function observeProvider(providerId, observedAt = now(), detail = {}) {
     if (!enabled || !PROVIDER_IDS.includes(providerId)) return false;
-    tracker.observe(readObservation(store, providerId, observedAt));
+    const observation = readObservation(store, providerId, observedAt);
+    if (initializingProviders.has(providerId)) {
+      // 首次补扫可能跨多个 4MB 批次;完成前只更新基线,避免历史用量形成速度峰值。
+      tracker.rebaseline(observation);
+      if (detail.channel !== 'localLog' || detail.scanComplete !== false) {
+        initializingProviders.delete(providerId);
+        if (providerId === 'kimi') store.set(KIMI_DESKTOP_BASELINE_KEY, true);
+      }
+    } else {
+      tracker.observe(observation);
+    }
     const provider = registry && typeof registry.get === 'function'
       ? registry.get(providerId)
       : null;
@@ -192,6 +209,7 @@ function createTokenSpeedRuntime(options = {}) {
 
   function rebaselineAll(at = now()) {
     if (!enabled) return false;
+    initializingProviders.clear();
     PROVIDER_IDS.forEach((providerId) => {
       tracker.rebaseline(readObservation(store, providerId, at));
     });

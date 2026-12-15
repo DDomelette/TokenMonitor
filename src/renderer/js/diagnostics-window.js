@@ -175,11 +175,15 @@
     document.body.dataset.theme = theme;
   }
 
+  var themeRevision = 0;
   function refreshTheme() {
+    var requestedRevision = ++themeRevision;
     return window.diagnosticsApi.getTheme().then(function (projection) {
+      if (requestedRevision !== themeRevision) return;
       themeSettings = projection;
       applyTheme();
     }).catch(function () {
+      if (requestedRevision !== themeRevision) return;
       themeSettings = null;
       applyTheme();
     });

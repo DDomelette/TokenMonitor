@@ -6,7 +6,7 @@ import useBeijingDayKey from '../hooks/useBeijingDayKey.js';
 import { getTheme, getBarTheme, getSemanticChartTheme, colorWithAlpha } from '../lib/chartTheme.js';
 import useSemanticChartTheme from '../hooks/useSemanticChartTheme.js';
 import { echartsWindowPosition as windowClampedPosition } from '../lib/floating-layer.js';
-import { useUsageCharts } from '../store.js';
+import { useUsageChartsResult } from '../store.js';
 import { useChartRange } from './ChartRange.jsx';
 import UsageChartFrame from './UsageChartFrame.jsx';
 
@@ -250,7 +250,8 @@ export default function ChartWidget({ id }) {
   const today = useBeijingDayKey();
   const theme = useSemanticChartTheme();
   const { days } = useChartRange();
-  const data = useUsageCharts({ days, today });
+  const query = useUsageChartsResult({ days, today });
+  const data = query.value;
   const copy = COPY[id];
   const isModel = id === 'model-bar';
   const metric = data ? (isModel || id === 'token-line' ? data.deepseekTokens : data.deepseekCost) : null;
@@ -293,8 +294,11 @@ export default function ChartWidget({ id }) {
       value={metric ? (id === 'cost-line' ? formatCost(metric.total) : formatToken(metric.total)) : '—'}
       valueLabel={id === 'cost-line' ? '区间费用' : '区间 Token'}
       legend={legend}
-      loading={!data}
+      loading={query.loading && !query.hasValue}
       empty={!!metric && metric.total <= 0}
+      error={query.error}
+      hasValue={query.hasValue}
+      onRetry={query.retry}
     >
       <div className="chart-container" ref={domRef} />
     </UsageChartFrame>

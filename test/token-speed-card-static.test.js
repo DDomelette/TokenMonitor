@@ -29,7 +29,8 @@ test('registry routes token-speed as an embedded chart widget', () => {
   const styles = fs.readFileSync(path.join(root, 'renderer/src/styles.css'), 'utf8');
   const definition = require('../src/renderer/js/layout/component-registry.js').get('token-speed');
   assert.match(runtime, /'token-speed': TokenSpeedCard/);
-  assert.equal(definition.autoFit, false);
+  assert.equal(definition.sizing, 'flexible');
+  assert.equal(definition.minBodyHeight, 80);
   assert.equal(definition.usesChartRange, false);
   assert.equal(definition.surfaceClass, 'chart-surface embed-surface');
   assert.match(styles, /\.token-speed-card/);

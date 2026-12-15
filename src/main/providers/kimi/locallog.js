@@ -12,27 +12,62 @@ const { filterUsageDaily } = require('../../core/usage-retention');
 const { mergeDailyUsage } = require('../../core/daily-usage');
 const { createWslPathGuard } = require('./wsl-roots');
 
-// ~/.kimi-code/sessions/**/wire.jsonl
+// 旧版 Kimi Code CLI 与当前 Kimi 客户端的会话日志目录。
+// 自定义 localLogRoot 仍保持“替换默认目录”的原有语义；未自定义时两套默认目录并存。
 const DEFAULT_ROOT = () => path.join(os.homedir(), '.kimi-code', 'sessions');
+const DESKTOP_ROOT = () => {
+  let configHome;
+  if (process.platform === 'win32') {
+    configHome = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+  } else if (process.platform === 'darwin') {
+    configHome = path.join(os.homedir(), 'Library', 'Application Support');
+  } else {
+    configHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  }
+  return path.join(
+    configHome,
+    'kimi-desktop',
+    'daimon-share',
+    'daimon',
+    'runtime',
+    'kimi-code',
+    'home',
+    'sessions'
+  );
+};
+const DEFAULT_ROOTS = () => [DEFAULT_ROOT(), DESKTOP_ROOT()];
 const MATCH = /wire\.jsonl$/;
 const CURSOR_KEY = 'localLogCursors.kimi';
 // 一次性迁移标记:total 口径改为含缓存后,清掉旧口径聚合与游标,全量重建
 const MIGRATION_KEY = 'localLogMigrations.kimiTotalIncludesCached';
 
-// 解析日志根目录列表:主目录(自定义 localLogRoot 或默认)
+function rootKey(root) {
+  const resolved = path.resolve(root);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function appendRoot(roots, seen, value) {
+  const root = typeof value === 'string' ? value.trim() : '';
+  if (!root) return;
+  const key = rootKey(root);
+  if (seen.has(key)) return;
+  seen.add(key);
+  roots.push(root);
+}
+
+// 解析日志根目录列表:默认目录(旧 CLI + 当前客户端)或自定义主目录
 // + providers.kimi.extraLogRoots(用户手动附加)
-// + providers.kimi.autoLogRoots(系统扫描自动探测,如 WSL 的
-//   \\wsl.localhost\<distro>\home\<user>\.kimi-code\sessions,见 wsl-roots.js)。
+// + providers.kimi.autoLogRoots(系统扫描自动探测,如 WSL)。
 // 游标按绝对路径存储,多目录共用 CURSOR_KEY 不会互相干扰。
 function resolveKimiLogRoots(store) {
-  const custom = store && store.get('providers.kimi.localLogRoot');
-  const roots = [custom || DEFAULT_ROOT()];
+  const configured = store && store.get('providers.kimi.localLogRoot');
+  const custom = typeof configured === 'string' ? configured.trim() : '';
+  const roots = [];
+  const seen = new Set();
+  (custom ? [custom] : DEFAULT_ROOTS()).forEach((root) => appendRoot(roots, seen, root));
   ['providers.kimi.extraLogRoots', 'providers.kimi.autoLogRoots'].forEach((key) => {
     const list = store && store.get(key);
-    (Array.isArray(list) ? list : []).forEach((r) => {
-      const root = typeof r === 'string' ? r.trim() : '';
-      if (root && roots.indexOf(root) < 0) roots.push(root);
-    });
+    (Array.isArray(list) ? list : []).forEach((root) => appendRoot(roots, seen, root));
   });
   return roots;
 }
@@ -168,4 +203,12 @@ async function readLocalLog(ctx, opts) {
   return batch;
 }
 
-module.exports = { parseWireLine, readLocalLog, resolveKimiLogRoots, DEFAULT_ROOT, MATCH };
+module.exports = {
+  parseWireLine,
+  readLocalLog,
+  resolveKimiLogRoots,
+  DEFAULT_ROOT,
+  DESKTOP_ROOT,
+  DEFAULT_ROOTS,
+  MATCH
+};

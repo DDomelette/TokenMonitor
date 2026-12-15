@@ -91,7 +91,8 @@ test('all mini providers call the same QuotaRing component', () => {
 
   assert.match(source, /codex: quotaVisual\('codex'\)/);
   assert.match(source, /kimi: quotaVisual\('kimi'\)/);
-  assert.match(source, /deepseek: balanceVisual\('deepseek'\)/);
-  assert.match(source, /dsh: balanceVisual\('dsh'\)/);
+  assert.match(source, /deepseek: amountVisual\('deepseek', balanceTotal, '余额'\)/);
+  assert.match(source, /dsh: amountVisual\('dsh', dshTodayCost, '今日费用'\)/);
+  assert.match(source, /dshQuery\.value\.stats\.cost\.todayCost/);
   assert.doesNotMatch(source, /<Ring|function Ring|function Arc|windowByKind/);
 });

@@ -9,8 +9,10 @@
     onEmit: function (key, value) {
       return window.api.invoke('settings:save', { key: key, value: value });
     },
-    onSuccess: function (key) {
+    onSuccess: function (key, value) {
       delete failedSaveKeys[key];
+      clearLocalDirty(key, value);
+      if (currentSettings) syncControls(currentSettings, key);
       if (Object.keys(failedSaveKeys).length === 0) {
         showSaveError('');
       }
@@ -133,6 +135,7 @@
       var currentInput = document.getElementById('deepseekApiKeyInput');
       if (currentInput) {
         currentInput.value = '';
+        delete currentInput.dataset.dirty;
         currentInput.placeholder = '已保存,输入新 Key 以更换';
       }
       showDeepseekApiKeyFeedback('API Key 已验证并保存。', false);
@@ -220,6 +223,8 @@
       key: 'providers.proxyUrl',
       value: candidate
     }).then(function () {
+      delete mode.dataset.dirty;
+      delete input.dataset.dirty;
       showProxyFeedback('代理设置已保存，将在下一次请求生效。', false);
     }).catch(function () {
       showProxyFeedback('代理设置无效，已保留原值。', true);
@@ -492,7 +497,16 @@
     document.getElementById('settingsDoneBtn').addEventListener('click', requestSettingsClose);
     document.getElementById('resetBtn').addEventListener('click', function () {
       if (!window.confirm('确定要重置外观与布局设置吗?\nAPI Key、平台登录与用量数据都会保留。')) return;
-      window.api.send('settings:reset');
+      var resetButton = document.getElementById('resetBtn');
+      resetButton.disabled = true;
+      showSaveError('');
+      settingsUpdateQueue.flush().then(function () {
+        window.api.send('settings:reset');
+        resetButton.disabled = false;
+      }).catch(function () {
+        resetButton.disabled = false;
+        showSaveError('设置保存失败，请重试后再重置。');
+      });
     });
   }
 
@@ -557,15 +571,18 @@
       var key = list.dataset.key;
       list.querySelectorAll('.mini-order-btn').forEach(function (btn) {
         btn.addEventListener('click', function () {
-          var items = Array.prototype.slice.call(list.querySelectorAll('.mini-order-item'));
-          var order = items.map(function (it) { return it.dataset.pid; });
-          var index = items.indexOf(btn.closest('.mini-order-item'));
-          var target = index + Number(btn.dataset.dir);
-          if (index < 0 || target < 0 || target >= order.length) return;
-          var tmp = order[index];
-          order[index] = order[target];
-          order[target] = tmp;
-          settingsUpdateQueue.schedule(key, order.join(','));
+          // 点击后立即移动既有节点，避免广播回来前仍显示旧顺序
+      var currentItems = Array.prototype.slice.call(list.querySelectorAll('.mini-order-item'));
+      var currentOrder = currentItems.map(function (it) { return it.dataset.pid; });
+      var index = currentItems.indexOf(btn.closest('.mini-order-item'));
+      var target = index + Number(btn.dataset.dir);
+      if (index < 0 || target < 0 || target >= currentOrder.length) return;
+      var tmp = currentOrder[index];
+      currentOrder[index] = currentOrder[target];
+      currentOrder[target] = tmp;
+      list.dataset.dirty = 'true';
+      syncMiniOrder(list, currentOrder);
+      settingsUpdateQueue.schedule(key, currentOrder.join(','));
         });
       });
     });
@@ -611,7 +628,29 @@
     });
   }
 
+  function clearLocalDirty(key, value) {
+    document.querySelectorAll('[data-key]').forEach(function (el) {
+      if (el.dataset.key !== key) return;
+      var current = el.value;
+      if (el.type === 'checkbox') current = el.checked;
+      if (el.classList.contains('mini-order-list')) {
+        current = Array.prototype.map.call(el.querySelectorAll('.mini-order-item'), function (item) {
+          return item.dataset.pid;
+        }).join(',');
+      }
+      if (el.classList.contains('custom-select')) {
+        var selected = el.querySelector('.custom-select-option.selected');
+        current = selected ? selected.dataset.value : '';
+      }
+      // 同一个键已有更新输入时，旧写入的确认不能清除新输入的 dirty 标记。
+      if (String(current) === String(value)) delete el.dataset.dirty;
+    });
+  }
+
   function handleSelectChange(key, value) {
+    document.querySelectorAll('.custom-select').forEach(function (sel) {
+      if (sel.dataset.key === key) sel.dataset.dirty = 'true';
+    });
     settingsUpdateQueue.schedule(key, value);
     // 主题模式与跟随系统开关联动,避免手动选择被 followSystemTheme 主开关覆盖
     ThemeModeLink.linkedWrites(key, value).forEach(function (linked) {
@@ -622,6 +661,7 @@
   function handleChange(el) {
     var key = el.dataset.key;
     var value;
+    el.dataset.dirty = 'true';
     if (el.type === 'checkbox') {
       value = el.checked;
     } else if (el.type === 'range') {
@@ -638,24 +678,174 @@
   }
 
   function renderAll(settings) {
-    lastCustomProxyUrl = getNested(settings, 'providers.proxyUrlLastCustom') || '';
-    document.getElementById('settingsBody').innerHTML = buildSessionSection(settings) + buildPanel(settings);
+    currentSettings = settings || {};
+    lastCustomProxyUrl = getNested(currentSettings, 'providers.proxyUrlLastCustom') || '';
+    document.getElementById('settingsBody').innerHTML = buildSessionSection(currentSettings) + buildPanel(currentSettings);
     bindEvents();
+    bindSpecialInputGuards();
     syncProxyControls();
     mcpConnection.load();
     ingestConnection.load();
     updateSessionSection();
-    applyInitialTheme(settings);
+    applyInitialTheme(currentSettings);
+  }
+
+  var currentSettings = null;
+  var settingsRevision = 0;
+  var initialSettingsRevision = settingsRevision;
+
+  function renderStructureSignature(settings) {
+    var visibleKeys = definitions.filter(function (d) {
+      return !d.visibleWhen || getNested(settings, d.visibleWhen.key) === d.visibleWhen.equals;
+    }).map(function (d) { return d.key || d.type; });
+    var kimiLinked = !!(settings && settings.providers && settings.providers.kimi && settings.providers.kimi.webLinked);
+    return JSON.stringify([visibleKeys, kimiLinked]);
+  }
+
+  function syncMiniOrder(list, order) {
+    var items = Array.prototype.slice.call(list.querySelectorAll('.mini-order-item'));
+    var byProvider = Object.create(null);
+    items.forEach(function (item) { byProvider[item.dataset.pid] = item; });
+    var parsed = parseMiniRowOrder(order);
+    parsed.forEach(function (pid, index) {
+      var item = byProvider[pid];
+      if (!item) return;
+      list.appendChild(item);
+      var buttons = item.querySelectorAll('.mini-order-btn');
+      buttons.forEach(function (button) {
+        button.disabled = Number(button.dataset.dir) < 0 ? index === 0 : index === parsed.length - 1;
+      });
+    });
+  }
+
+  function syncControls(settings, onlyKey) {
+    function selected(key) { return !onlyKey || onlyKey === key; }
+    document.querySelectorAll('input[data-key]').forEach(function (el) {
+      if (!selected(el.dataset.key) || el.dataset.dirty === 'true') return;
+      var def = definitions.find(function (d) { return d.key === el.dataset.key; });
+      var value = getNested(settings, el.dataset.key);
+      if (value === undefined && def) value = def.default;
+      if (el.type === 'checkbox') el.checked = value === true;
+      if (el.type === 'range') {
+        el.value = value;
+        var span = el.parentElement.querySelector('.slider-value');
+        if (span) span.textContent = value + (def ? (def.unit || '') : '');
+      }
+    });
+    document.querySelectorAll('.custom-select').forEach(function (sel) {
+      if (!selected(sel.dataset.key) || sel.dataset.dirty === 'true') return;
+      var def = definitions.find(function (d) { return d.key === sel.dataset.key; });
+      var value = getNested(settings, sel.dataset.key);
+      if (value === undefined && def) value = def.default;
+      var option = def && def.options.find(function (o) { return String(o.value) === String(value); });
+      sel.querySelectorAll('.custom-select-option').forEach(function (o) {
+        o.classList.toggle('selected', String(o.dataset.value) === String(value));
+      });
+      sel.querySelector('.custom-select-label').textContent = option ? option.label : String(value);
+    });
+    document.querySelectorAll('.mini-order-list').forEach(function (list) {
+      if (selected(list.dataset.key) && list.dataset.dirty !== 'true') {
+        syncMiniOrder(list, getNested(settings, list.dataset.key));
+      }
+    });
+    var proxyMode = document.getElementById('proxyModeSelect');
+    var proxyInput = document.getElementById('proxyUrlInput');
+    if (selected('providers.proxyUrl')) {
+      var proxyValue = getNested(settings, 'providers.proxyUrl');
+      var mode = proxyModeFromValue(proxyValue);
+      if (proxyMode && proxyMode.dataset.dirty !== 'true') proxyMode.value = mode;
+      if (proxyInput && proxyInput.dataset.dirty !== 'true') proxyInput.value = mode === 'custom' ? proxyValue : '';
+      if (proxyMode && proxyInput) {
+        var custom = proxyMode.value === 'custom';
+        proxyInput.disabled = !custom;
+        proxyInput.placeholder = custom ? 'http://127.0.0.1:7890' : '仅自定义模式需要地址';
+      }
+    }
+    var apiKeyInput = document.getElementById('deepseekApiKeyInput');
+    if (apiKeyInput && apiKeyInput.dataset.dirty !== 'true' && getNested(settings, 'providers.deepseek.apiKeySet')) {
+      apiKeyInput.placeholder = '已保存,输入新 Key 以更换';
+    }
+  }
+
+  // 结构确实变化时才重建，并保留特殊输入、异步操作反馈、进行中状态和滚动位置。
+  var transientElementIds = [
+    'deepseekApiKeyInput', 'deepseekApiKeySaveBtn', 'deepseekApiKeyFeedback',
+    'proxyModeSelect', 'proxyUrlInput', 'proxySaveBtn', 'proxyFeedback',
+    'historySyncBtn', 'historySyncProgress', 'historySyncResult', 'historySyncRetentionBtn',
+    'mcpCopyBtn', 'mcpRotateBtn', 'mcpServerUrl', 'mcpServerToken',
+    'ingestCopyBtn', 'ingestRotateBtn', 'ingestServerUrl', 'ingestServerToken', 'ingestStatus',
+    'sessionReloginBtn'
+  ];
+  function captureTransientState() {
+    var body = document.querySelector('.settings-body');
+    return {
+      scrollTop: body ? body.scrollTop : 0,
+      elements: transientElementIds.map(function (id) {
+        var el = document.getElementById(id);
+        return el && {
+          id: id, value: el.value, placeholder: el.placeholder, disabled: el.disabled,
+          textContent: el.textContent, hidden: el.hidden, color: el.style.color,
+          dirty: el.dataset.dirty, onclick: el.onclick
+        };
+      }).filter(Boolean)
+    };
+  }
+  function restoreTransientState(snapshot) {
+    snapshot.elements.forEach(function (saved) {
+      var el = document.getElementById(saved.id);
+      if (!el) return;
+      if (saved.value !== undefined) el.value = saved.value;
+      if (saved.placeholder !== undefined) el.placeholder = saved.placeholder;
+      el.disabled = saved.disabled;
+      el.textContent = saved.textContent;
+      el.hidden = saved.hidden;
+      el.style.color = saved.color;
+      if (saved.dirty) el.dataset.dirty = saved.dirty;
+      if (saved.onclick) el.onclick = saved.onclick;
+    });
+    var body = document.querySelector('.settings-body');
+    if (body) body.scrollTop = snapshot.scrollTop;
+  }
+
+  function syncSettings(settings) {
+    var structureChanged = renderStructureSignature(currentSettings) !== renderStructureSignature(settings);
+    var transient = structureChanged ? captureTransientState() : null;
+    if (structureChanged) {
+      renderAll(settings);
+      restoreTransientState(transient);
+    } else {
+      currentSettings = settings || {};
+      syncControls(currentSettings);
+      updateSessionSection();
+      applyInitialTheme(currentSettings);
+    }
+  }
+
+  function bindSpecialInputGuards() {
+    ['deepseekApiKeyInput', 'proxyUrlInput', 'proxyModeSelect'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener('input', function () { el.dataset.dirty = 'true'; });
+      el.addEventListener('change', function () { el.dataset.dirty = 'true'; });
+    });
+  }
+
+  function receiveSettings(settings) {
+    if (currentSettings === null) renderAll(settings || {});
+    else syncSettings(settings || {});
   }
 
   bindWindowEvents();
 
   window.api.on('settings:loaded', function (settings) {
-    renderAll(settings);
+    settingsRevision += 1;
+    receiveSettings(settings);
   });
 
   window.api.invoke('get:settings').then(function (settings) {
-    renderAll(settings);
+    if (settingsRevision === initialSettingsRevision) receiveSettings(settings);
+  }).catch(function () {
+    if (settingsRevision === initialSettingsRevision) showSaveError('设置读取失败，请关闭后重试。');
   });
 
   window.api.on('session:changed', function (state) {

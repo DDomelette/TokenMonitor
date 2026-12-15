@@ -6,6 +6,8 @@ var errorMsg = document.getElementById('errorMsg');
 // 主题与主窗口/设置窗口一致:followSystemTheme 为主开关
 // (语义同 renderer/src/theme-sync.js),theme:changed 仅作唤醒信号。
 var themeSettings = null;
+var settingsRevision = 0;
+var initialSettingsRevision = settingsRevision;
 var systemThemeMedia = window.matchMedia('(prefers-color-scheme: dark)');
 
 function applyTheme() {
@@ -27,13 +29,16 @@ window.api.on('window:focus-state', function (focused) {
 });
 
 window.api.invoke('get:settings').then(function (settings) {
-  themeSettings = settings;
-  applyTheme();
+  if (settingsRevision === initialSettingsRevision) {
+    themeSettings = settings;
+    applyTheme();
+  }
 }).catch(function () {
-  applyTheme();
+  if (settingsRevision === initialSettingsRevision) applyTheme();
 });
 
 window.api.on('settings:loaded', function (settings) {
+  settingsRevision += 1;
   themeSettings = settings;
   applyTheme();
 });
