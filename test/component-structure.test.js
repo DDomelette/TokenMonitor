@@ -8,10 +8,11 @@ async function loadResizeEngine() {
   return import('../renderer/src/grid/resize-engine.js');
 }
 
-test('registered components declare intrinsic or flexible sizing', () => {
+test('registered components separate automatic content size from readable manual minima', () => {
   const cards = ['balance-card', 'today-cost-card', 'cache-rate-card'].map(registry.get);
   cards.forEach((card) => {
     assert.deepEqual(card.minSize, { w: 4, h: 3 });
+    assert.deepEqual(card.resizeMinSize, { w: 2, h: 3 });
     assert.equal(card.renderer, 'fee');
     assert.equal(card.itemClass, 'fee-card-widget');
     assert.equal(card.surfaceClass, 'fee-card-surface');
@@ -22,6 +23,7 @@ test('registered components declare intrinsic or flexible sizing', () => {
   const quotas = ['quota-codex', 'quota-kimi'].map(registry.get);
   quotas.forEach((quota) => {
     assert.deepEqual(quota.minSize, { w: 6, h: 5 });
+    assert.deepEqual(quota.resizeMinSize, { w: 3, h: 3 });
     assert.equal(quota.renderer, 'quota');
     assert.equal(quota.requiresProvider, true);
     assert.equal(quota.surfaceClass, 'embed-surface');
@@ -30,7 +32,9 @@ test('registered components declare intrinsic or flexible sizing', () => {
 
   registry.list().filter((component) => component.sizing === 'flexible').forEach((chart) => {
     assert.equal(chart.minBodyHeight, 80);
+    assert.deepEqual(chart.resizeMinSize, { w: 3, h: 4 });
   });
+  assert.deepEqual(registry.get('token-heatmap').resizeMinSize, { w: 4, h: 5 });
 });
 
 test('component-specific behavior is an explicit registry override', () => {

@@ -38,7 +38,7 @@ test('content observers invalidate only the affected component and retain same-f
 
 test('drop and edit exit perform deliberate one-shot fitting without drag-time updates', () => {
   assert.match(dashboard, /runFit\(new Set\(\[id\]\), true\)/);
-  assert.match(dashboard, /fitItemAfterResize\(node\.id\)/);
+  assert.match(dashboard, /fitItemAfterResize\(node\.id, node\.heightMode !== 'manual'\)/);
   assert.match(dashboard, /fitRef\.current\(null, \{ immediate: true \}\)/);
   const editingEffect = dashboard.slice(
     dashboard.indexOf('  useLayoutEffect(() => {', dashboard.indexOf('// 编辑模式:')),
@@ -56,5 +56,16 @@ test('persistence reads user dimensions rather than runtime-expanded node dimens
   assert.match(persist, /const userSize = node && node\.userSize/);
   assert.match(persist, /w: userSize \? userSize\.w : item\.w/);
   assert.match(persist, /h: userSize \? userSize\.h : item\.h/);
+  assert.match(persist, /savedItem\.heightMode = 'manual'/);
   assert.doesNotMatch(persist, /preset/);
+});
+
+test('manual heights stay clipped until the user explicitly restores automatic fitting', () => {
+  assert.match(dashboard, /node\.heightMode === 'manual'\) return/);
+  assert.match(dashboard, /node\.heightMode = heightModeAfterResize\(start, node\)/);
+  assert.match(dashboard, /const restoreAutoHeight = \(event\) =>/);
+  assert.match(dashboard, /node\.heightMode = 'auto'/);
+  assert.match(dashboard, /fitItemAfterResize\(node\.id, true\)/);
+  assert.match(dashboard, /component\.resizeMinSize \|\| component\.minSize/);
+  assert.match(dashboard, /双击恢复内容自动适配/);
 });

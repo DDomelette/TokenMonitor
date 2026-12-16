@@ -61,8 +61,10 @@ export function constrainItemSize(id, breakpoint, width, height) {
   if (!component) return null;
   const fallback = component.defaultPlacement[breakpoint] || getPresets(id, breakpoint)[0];
   const columns = columnsForBreakpoint(breakpoint);
-  const minW = Math.min(columns, component.minSize && component.minSize.w || 1);
-  const minH = component.minSize && component.minSize.h || 1;
+  // minSize 是自动布局的完整内容基准，不能阻止用户手动缩小并裁切部分内容。
+  const resizeMin = component.resizeMinSize || component.minSize || {};
+  const minW = Math.min(columns, resizeMin.w || 1);
+  const minH = resizeMin.h || 1;
   return {
     w: clamp(finiteInteger(width, fallback.w), minW, columns),
     h: Math.max(minH, finiteInteger(height, fallback.h))
@@ -83,6 +85,12 @@ export function userSizeAfterResize(start, current, constrained) {
       ? constrained.h
       : previous.h
   };
+}
+
+// 只有真实的高度手势进入手动模式；宽度调整仍保留原来的自动/手动状态。
+export function heightModeAfterResize(start, current) {
+  if (Number(current && current.h) !== Number(start && start.h)) return 'manual';
+  return start && start.heightMode === 'manual' ? 'manual' : 'auto';
 }
 
 function namedPreset(id, breakpoint, name) {
@@ -147,13 +155,16 @@ function normalizeItem(item, breakpoint, columns) {
     item.h == null ? preset.h : item.h
   );
 
-  return {
+  const normalized = {
     id: item.id,
     x: clamp(finiteInteger(item.x, 0), 0, columns - size.w),
     y: Math.max(0, finiteInteger(item.y, 0)),
     w: size.w,
     h: size.h
   };
+  // 可选字段保持旧布局兼容；未声明时仍使用默认的内容自动适配。
+  if (item.heightMode === 'manual') normalized.heightMode = 'manual';
+  return normalized;
 }
 
 export function defaultLayout(breakpoint) {

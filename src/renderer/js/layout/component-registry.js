@@ -15,6 +15,8 @@
       requiresProvider: true,
       usesChartRange: false,
       minSize: { w: 6, h: 5 },
+      // 手动缩放只保证至少露出一个有效内容块；完整内容高度由自动适配另行测量。
+      resizeMinSize: { w: 3, h: 3 },
       presets: [
         { name: 'full', w: 12, h: 7 },
         { name: 'half', w: 6, h: 7 },
@@ -30,6 +32,7 @@
       requiresProvider: false,
       usesChartRange: false,
       minSize: { w: 4, h: 3 },
+      resizeMinSize: { w: 2, h: 3 },
       presets: [
         { name: 'card', w: 4, h: 4 },
         { name: 'wide', w: 6, h: 4 }
@@ -45,6 +48,7 @@
       requiresProvider: false,
       usesChartRange: true,
       minSize: { w: 4, h: 4 },
+      resizeMinSize: { w: 3, h: 4 },
       presets: [
         // 小卡保留 sparkline 模式；带完整标题、图例与双轴的卡至少 8 格高。
         { name: 'card', w: 4, h: 4 },
@@ -62,6 +66,7 @@
       requiresProvider: false,
       usesChartRange: false,
       minSize: { w: 6, h: 10 },
+      resizeMinSize: { w: 4, h: 5 },
       presets: [
         { name: 'full', w: 12, h: 10 },
         { name: 'half', w: 6, h: 11 },

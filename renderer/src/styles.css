@@ -632,15 +632,13 @@ body,
 }
 
 /* 优先级须压过 gridstack.min.css 的 .grid-stack-item > .grid-stack-item-content{overflow-y:auto}:
-   手势中的瞬时溢出先裁切，松手后由安全测高恢复完整内容，不显示内部滚动条 */
-/* 优先级须压过 gridstack.min.css 的 .grid-stack-item > .grid-stack-item-content{overflow-y:auto}:
-   溢出由 Dashboard 的自动撑高处理,瞬时溢出宁可裁切也不显示滚动条 */
+   内容始终限制在卡片边界；自动模式测高恢复完整内容，手动模式允许用户裁切。 */
 .grid-stack > .grid-stack-item > .grid-stack-item-content {
   overflow: hidden;
 }
 
 /* 编辑态的结构边界优先于主题装饰溢出:半宽/矮卡内容可裁切,
-   但绝不能画到相邻组件上;退出编辑后恢复主题溢出与自动撑高 */
+   但绝不能画到相邻组件上;退出编辑后仅自动模式恢复完整内容 */
 .grid-stack.editing > .grid-stack-item > .grid-stack-item-content {
   overflow: hidden !important;
 }
