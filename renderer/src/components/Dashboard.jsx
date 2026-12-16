@@ -15,6 +15,7 @@ import {
   breakpointForWidth,
   constrainItemSize,
   userSizeAfterResize,
+  heightModeAfterResize,
   nearestFreePosition
 } from '../grid/policy.js';
 import { mergeLayoutItems, visibleComponentIds } from '../grid/visibility.js';
@@ -127,15 +128,19 @@ export default function Dashboard({ editing }) {
       resizable: { handles: 'e, se, s, sw, w, nw, n, ne' }
     }, host);
     gridRef.current = grid;
-    // 节点实际高度可能包含运行时内容撑高；用户尺寸独立保存，移动或调宽时不得覆盖。
+    // 节点实际高度可能包含运行时内容撑高；用户尺寸和高度模式独立保存。
     host.querySelectorAll('.grid-stack-item').forEach((itemEl) => {
       const node = itemEl.gridstackNode;
       const baseItem = layout.items.find((item) => item.id === itemEl.getAttribute('gs-id'));
-      if (node && baseItem) node.userSize = { w: baseItem.w, h: baseItem.h };
+      if (node && baseItem) {
+        node.userSize = { w: baseItem.w, h: baseItem.h };
+        node.heightMode = baseItem.heightMode === 'manual' ? 'manual' : 'auto';
+      }
     });
 
     /* ---- 内容驱动安全高度 ----
        普通组件测量完整自然内容层；图表测量自然头部 + 带最小高度的弹性绘图区。
+       手动高度由用户明确覆盖，允许裁切；自动模式仍按内容增长或缩回。
        ResizeObserver 只标记内容真正变化的组件，同帧集中读取后再统一更新 GridStack。 */
     let fitRaf = 0;
     let fitAll = false;
@@ -160,14 +165,16 @@ export default function Dashboard({ editing }) {
         if (onlyIds && !onlyIds.has(id)) return;
         const component = getComponent(id);
         if (!component || !component.sizing) return;
+        const node = itemEl.gridstackNode;
+        // 手动尺寸是用户覆盖，不能在松手、退出编辑或数据刷新时被自动撑高。
+        if (!node || node.heightMode === 'manual') return;
         const content = itemEl.querySelector('.grid-stack-item-content');
         const root = content && measurementRoot(content, component);
         if (!content || !root) return;
-        const node = itemEl.gridstackNode;
-        const cur = node && node.h ? node.h : parseInt(itemEl.getAttribute('gs-h'), 10);
+        const cur = node.h || parseInt(itemEl.getAttribute('gs-h'), 10);
         const pad = itemEl.clientHeight - content.clientHeight;
         const baseItem = baseItems.find((it) => it.id === id);
-        const userHeight = node && node.userSize && node.userSize.h;
+        const userHeight = node.userSize && node.userSize.h;
         const base = Math.max(
           userHeight || (baseItem && baseItem.h) || 1,
           component.minSize.h
@@ -275,13 +282,15 @@ export default function Dashboard({ editing }) {
       const items = (saved || []).map((item) => {
         const node = nodes.get(item.id);
         const userSize = node && node.userSize;
-        return {
+        const savedItem = {
           id: item.id,
           x: item.x,
           y: item.y,
           w: userSize ? userSize.w : item.w,
           h: userSize ? userSize.h : item.h
         };
+        if (node && node.heightMode === 'manual') savedItem.heightMode = 'manual';
+        return savedItem;
       });
       const mergedItems = mergeLayoutItems(currentLayout.items, items);
       const next = Object.assign({}, layoutRef.current, {
@@ -300,16 +309,29 @@ export default function Dashboard({ editing }) {
     grid.on('change', onChange);
 
     /* ---- 自由缩放 + 碰撞隔离 ----
-       手势中只更新当前节点；松手保留实际网格尺寸，统一处理碰撞并补一次安全测高。 */
+       手势中只更新当前节点；松手统一处理碰撞。高度手势进入手动模式并允许裁切，
+       仅自动模式的组件在宽度变化后重新测高。 */
     let resizeSnapshot = null;
-    const fitItemAfterResize = (id) => {
+    const fitItemAfterResize = (id, autoHeight) => {
       if (fitRaf) cancelAnimationFrame(fitRaf);
       fitRaf = 0;
       fitAll = false;
       dirtyIds.clear();
       fittedHeights.delete(id);
-      runFit(new Set([id]), true);
+      if (autoHeight) runFit(new Set([id]), true);
     };
+    const restoreAutoHeight = (event) => {
+      const handle = event.target.closest('.module-drag-handle');
+      const itemEl = handle && handle.closest('.grid-stack-item');
+      const node = itemEl && itemEl.gridstackNode;
+      if (!node || node.heightMode !== 'manual') return;
+      event.preventDefault();
+      event.stopPropagation();
+      node.heightMode = 'auto';
+      fitItemAfterResize(node.id, true);
+      persistLayout();
+    };
+    host.addEventListener('dblclick', restoreAutoHeight);
     grid.on('resizestart', (event, el) => {
       resizeSnapshot = {};
       host.querySelectorAll('.grid-stack-item').forEach((it) => {
@@ -319,6 +341,7 @@ export default function Dashboard({ editing }) {
           y: n.y,
           w: n.w,
           h: n.h,
+          heightMode: n.heightMode,
           userSize: n.userSize ? { w: n.userSize.w, h: n.userSize.h } : null
         };
       });
@@ -338,6 +361,7 @@ export default function Dashboard({ editing }) {
         h: size.h
       };
       // 必须在任何 grid.update/change 之前更新，避免持久化事件读到旧的用户尺寸。
+      node.heightMode = heightModeAfterResize(start, node);
       node.userSize = userSizeAfterResize(start, node, size);
       grid.batchUpdate();
       grid.update(el, box);
@@ -365,13 +389,14 @@ export default function Dashboard({ editing }) {
         placed.push(pos);
       });
       grid.batchUpdate(false);
-      fitItemAfterResize(node.id);
+      fitItemAfterResize(node.id, node.heightMode !== 'manual');
       // 即使原生 change 早于 resizestop，也以最终用户尺寸再提交一次。
       persistLayout();
     });
 
     return () => {
       grid.off('change');
+      host.removeEventListener('dblclick', restoreAutoHeight);
       fitObserver.disconnect();
       contentObserver.disconnect();
       window.removeEventListener('tokenmonitor:theme-applied', refitAllContent);
@@ -413,6 +438,7 @@ export default function Dashboard({ editing }) {
       })
       .map((item) => {
         const component = getComponent(item.id);
+        const resizeMin = component.resizeMinSize || component.minSize;
         return (
           <section
             key={item.id}
@@ -423,10 +449,14 @@ export default function Dashboard({ editing }) {
             gs-y={item.y}
             gs-w={item.w}
             gs-h={item.h}
-            gs-min-w={component.minSize.w}
-            gs-min-h={component.minSize.h}
+            gs-min-w={resizeMin.w}
+            gs-min-h={resizeMin.h}
           >
-            <div className="module-drag-handle" aria-hidden="true" />
+            <div
+              className="module-drag-handle"
+              aria-hidden="true"
+              title="拖动移动；双击恢复内容自动适配"
+            />
             <div
               className={'grid-stack-item-content component-surface ' + component.surfaceClass}
               style={component.minBodyHeight

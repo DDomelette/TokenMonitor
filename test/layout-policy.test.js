@@ -95,9 +95,11 @@ test('resize preserves free grid dimensions instead of snapping to presets', () 
   assert.deepEqual(policy.constrainItemSize('balance-card', 'wide', 7, 5), { w: 7, h: 5 });
 });
 
-test('free sizing only enforces registered minima and the twelve-column boundary', () => {
-  assert.deepEqual(policy.constrainItemSize('quota-kimi', 'wide', 2, 1), { w: 6, h: 5 });
+test('manual sizing uses readable minima instead of full-content minima', () => {
+  assert.deepEqual(policy.constrainItemSize('quota-kimi', 'wide', 2, 1), { w: 3, h: 3 });
   assert.deepEqual(policy.constrainItemSize('balance-card', 'compact', 19, 2), { w: 12, h: 3 });
+  assert.deepEqual(policy.constrainItemSize('token-speed', 'wide', 1, 1), { w: 3, h: 4 });
+  assert.deepEqual(policy.constrainItemSize('token-heatmap', 'wide', 1, 1), { w: 4, h: 5 });
   assert.deepEqual(policy.constrainItemSize('token-heatmap', 'wide', 8, 10), { w: 8, h: 10 });
 });
 
@@ -125,13 +127,20 @@ test('only axes moved by the user update the persisted user size', () => {
   );
 });
 
-test('every integer width is reachable for every registered component', () => {
+test('only a height gesture enters manual mode and width changes preserve the mode', () => {
+  assert.equal(policy.heightModeAfterResize({ h: 12 }, { h: 3 }), 'manual');
+  assert.equal(policy.heightModeAfterResize({ h: 12 }, { h: 12 }), 'auto');
+  assert.equal(policy.heightModeAfterResize({ h: 3, heightMode: 'manual' }, { h: 3 }), 'manual');
+  assert.equal(policy.heightModeAfterResize({ h: 3, heightMode: 'auto' }, { h: 3 }), 'auto');
+});
+
+test('every integer width is reachable down to the readable minimum', () => {
   const registry = require('../src/renderer/js/layout/component-registry.js');
   for (const component of registry.list()) {
     for (const breakpoint of ['compact', 'wide']) {
-      for (let width = component.minSize.w; width <= 12; width += 1) {
+      for (let width = component.resizeMinSize.w; width <= 12; width += 1) {
         assert.equal(
-          policy.constrainItemSize(component.id, breakpoint, width, component.minSize.h).w,
+          policy.constrainItemSize(component.id, breakpoint, width, component.resizeMinSize.h).w,
           width,
           `${component.id} ${breakpoint} width ${width}`
         );
@@ -212,6 +221,20 @@ test('actual dimensions override stale preset markers without resetting version 
   const fee = state.compact.items.find((item) => item.id === 'balance-card');
   assert.deepEqual(kimi, { id: 'quota-kimi', x: 0, y: 3, w: 8, h: 6 });
   assert.deepEqual(fee, { id: 'balance-card', x: 5, y: 20, w: 7, h: 5 });
+});
+
+test('manual height mode and readable dimensions survive layout validation', () => {
+  const result = policy.validateLayout('wide', {
+    columns: 12,
+    items: [
+      { id: 'quota-kimi', x: 0, y: 0, w: 3, h: 3, heightMode: 'manual' },
+      { id: 'token-speed', x: 3, y: 0, w: 3, h: 4, heightMode: 'manual' },
+      { id: 'balance-card', x: 6, y: 0, w: 4, h: 4, heightMode: 'auto' }
+    ]
+  });
+  assert.deepEqual(result.items[0], { id: 'quota-kimi', x: 0, y: 0, w: 3, h: 3, heightMode: 'manual' });
+  assert.deepEqual(result.items[1], { id: 'token-speed', x: 3, y: 0, w: 3, h: 4, heightMode: 'manual' });
+  assert.equal(result.items[2].heightMode, undefined);
 });
 
 test('one malformed breakpoint does not reset the other', () => {
