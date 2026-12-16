@@ -251,7 +251,11 @@
   function formatHistorySyncSummary(summary) {
     var lines = [];
     if (summary.deepseek && summary.deepseek.skipped) {
-      lines.push('DeepSeek:未登录平台,仅同步了本机数据');
+      if (summary.deepseek.reason === 'not-logged-in') {
+        lines.push('DeepSeek:未登录平台,仅同步了本机数据');
+      } else {
+        lines.push('DeepSeek:已跳过');
+      }
     } else if (summary.deepseek) {
       var ds = summary.deepseek;
       lines.push('DeepSeek:同步 ' + ds.monthsFetched + ' 个月' +
@@ -262,9 +266,23 @@
       var r = summary[pid];
       if (!r) return;
       var label = pid === 'codex' ? 'Codex' : 'Kimi';
+      if (r.skipped) {
+        if (r.reason === 'wsl-unavailable') {
+          var added = r.incremental && typeof r.incremental.records === 'number'
+            ? ',已增量追加 ' + r.incremental.records + ' 条本机记录' : '';
+          lines.push(label + ':已跳过完整重建(WSL 日志源不可用)' + added);
+        } else {
+          lines.push(label + ':已跳过');
+        }
+        return;
+      }
       lines.push(label + ':重建 ' + r.daysRebuilt + ' 天' + (r.earliestDate ? ',最早 ' + r.earliestDate : ''));
     });
-    return lines.join('\n');
+    var warnings = Array.isArray(summary.warnings)
+      ? summary.warnings.filter(function (warning) { return !!warning; })
+          .map(function (warning) { return '提示：' + warning; })
+      : [];
+    return warnings.concat(lines).join('\n');
   }
 
   function showHistorySyncResult(summary) {
@@ -296,14 +314,27 @@
     }
   }
 
+  // 手动同步失败时保留主进程给出的可操作原因；未知细节不直接暴露到界面。
+  function historySyncFailureMessage(error) {
+    var message = (error && error.message) ? String(error.message) : '';
+    var code = (error && error.code) ? String(error.code) : '';
+    if (code === 'LOCAL_LOG_RESCAN_INCOMPLETE' || /LOCAL_LOG_RESCAN_INCOMPLETE|Local log rescan incomplete|local log rebuild incomplete/i.test(message)) {
+      return '同步失败：本机日志扫描未在限定轮次内完成，请稍后重试。';
+    }
+    if (/Codex usage migration failed/i.test(message)) {
+      return '同步失败：Codex 本机日志读取失败，请稍后重试。';
+    }
+    return '同步失败,请稍后重试。';
+  }
+
   function submitHistorySync() {
     setHistorySyncPending(true);
     showHistorySyncProgress('正在同步…');
     window.api.invoke('sync:history').then(function (summary) {
       showHistorySyncResult(summary || {});
       showHistorySyncProgress('');
-    }).catch(function () {
-      showHistorySyncProgress('同步失败,请稍后重试。');
+    }).catch(function (error) {
+      showHistorySyncProgress(historySyncFailureMessage(error));
     }).then(function () {
       setHistorySyncPending(false);
     });

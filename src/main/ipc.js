@@ -12,7 +12,8 @@ const { retentionStartDay } = require('./core/usage-retention');
 const { inclusiveBeijingDayCount } = require('./core/beijing-calendar');
 const { getSessionSnapshot } = require('./core/session-state');
 const { skipDeepseekLogin } = require('./core/startup-windows');
-const { syncDeepSeekHistory, rescanLocalLogs } = require('./core/history-sync');
+const { syncDeepSeekHistory, rescanLocalLogs, scanLocalLogIncremental } = require('./core/history-sync');
+const { summarizeProviderError } = require('./core/provider-error-summary');
 const { UsageFetcher } = require('./providers/deepseek/usage');
 const { captureWebSession, writeWebTokens } = require('./providers/kimi/web-session');
 const { httpGet } = require('./core/http');
@@ -211,72 +212,144 @@ module.exports = function setupIPC(deps) {
         ? deps.scheduler.runExclusive(providerId, 'localLog', operation)
         : operation();
     const summary = {};
+    const warnings = [];
+    const providerLabels = { deepseek: 'DeepSeek', codex: 'Codex', kimi: 'Kimi', dsh: 'DeepSeek Harness' };
 
-    const token = deps.store.get('providers.deepseek.sessionToken');
-    if (token) {
-      const storedProxy = deps.store.get('providers.proxyUrl') || null;
-      const proxyUrl = storedProxy === SYSTEM_PROXY_VALUE ? resolveElectronSystemProxy : storedProxy;
-      const fetcher = new UsageFetcher();
-      summary.deepseek = await syncDeepSeekHistory({
-        fetchMonth: (year, month) =>
-          fetcher.fetchUsageAmount(token, month, year, { httpGet, proxyUrl }).then((r) => r.dailyData),
-        readStore,
-        writeStore,
-        onProgress: sendProgress
-      });
-    } else {
-      summary.deepseek = { skipped: true, reason: 'not-logged-in' };
+    function describeSyncError(error) {
+      if (error && error.code === 'LOCAL_LOG_RESCAN_INCOMPLETE') return '本机日志扫描未在限定轮次内完成';
+      if (/Codex usage migration failed/i.test(String((error && error.message) || ''))) return '本机日志读取失败';
+      return summarizeProviderError(error);
+    }
+
+    function skipProvider(providerId, error) {
+      const label = providerLabels[providerId] || providerId;
+      const detail = describeSyncError(error);
+      summary[providerId] = { skipped: true, reason: 'failed' };
+      warnings.push(label + ' 历史同步失败，已跳过：' + detail + '。');
+      try {
+        console.warn('[sync:history] ' + providerId + ' failed: '
+          + (error && error.code ? error.code + ': ' : '') + detail);
+      } catch (_) { /* 日志失败不影响同步 */ }
+    }
+
+    function wslSkipWarning(distros) {
+      const scope = Array.isArray(distros) && distros.length ? '（' + distros.join('、') + '）' : '';
+      return '在 WSL' + scope + ' 中未找到 Kimi 日志，对应程序可能未启动或已不再使用；已跳过该来源，现有 Kimi 历史已保留。';
+    }
+
+    try {
+      const token = deps.store.get('providers.deepseek.sessionToken');
+      if (token) {
+        const storedProxy = deps.store.get('providers.proxyUrl') || null;
+        const proxyUrl = storedProxy === SYSTEM_PROXY_VALUE ? resolveElectronSystemProxy : storedProxy;
+        const fetcher = new UsageFetcher();
+        summary.deepseek = await syncDeepSeekHistory({
+          fetchMonth: (year, month) =>
+            fetcher.fetchUsageAmount(token, month, year, { httpGet, proxyUrl }).then((r) => r.dailyData),
+          readStore,
+          writeStore,
+          onProgress: sendProgress
+        });
+      } else {
+        summary.deepseek = { skipped: true, reason: 'not-logged-in' };
+      }
+    } catch (error) {
+      skipProvider('deepseek', error);
     }
 
     // Codex 手动历史同步走运行时安全影子重建(全局事件去重 + 单次快照提交);
-    // Kimi 保持通用事务性重扫。未注入 Codex 运行时(兼容测试夹具)时回退到通用重扫。
-    const codexProvider = deps.registry.get('codex');
-    if (codexProvider && typeof codexProvider.readLocalLog === 'function') {
-      summary.codex = deps.codexUsageRuntime
-        ? await deps.codexUsageRuntime.rebuild({ onProgress: sendProgress })
-        : await runLocalLogExclusive('codex', () => rescanLocalLogs({
-          providerId: 'codex',
-          readLocalLog: () => codexProvider.readLocalLog({ store: deps.store }, { retainAll: true }),
+    // 未注入运行时(兼容测试夹具)时回退到通用事务性重扫。失败只影响本平台。
+    try {
+      const codexProvider = deps.registry.get('codex');
+      if (codexProvider && typeof codexProvider.readLocalLog === 'function') {
+        summary.codex = deps.codexUsageRuntime
+          ? await deps.codexUsageRuntime.rebuild({ onProgress: sendProgress })
+          : await runLocalLogExclusive('codex', () => rescanLocalLogs({
+            providerId: 'codex',
+            readLocalLog: () => codexProvider.readLocalLog({ store: deps.store }, { retainAll: true }),
+            readStore,
+            writeStore,
+            deleteStore,
+            onProgress: sendProgress
+          }));
+      } else {
+        summary.codex = { daysRebuilt: 0, earliestDate: null, skipped: true };
+      }
+    } catch (error) {
+      skipProvider('codex', error);
+    }
+
+    // Kimi 单独隔离:全量重建遇到不可用的 WSL 源时，事务性回滚本轮重建，
+    // 保留已有历史并改走分批增量追加可读来源，把缺失来源作为提示返回。
+    try {
+      const kimiProvider = deps.registry.get('kimi');
+      if (kimiProvider && typeof kimiProvider.readLocalLog === 'function') {
+        // 手动同步前刷新一次系统扫描,新出现的 WSL 发行版也能纳入
+        if (typeof deps.refreshKimiAutoRoots === 'function') {
+          await deps.refreshKimiAutoRoots();
+        }
+        summary.kimi = await runLocalLogExclusive('kimi', async () => {
+          try {
+            return await rescanLocalLogs({
+              providerId: 'kimi',
+              readLocalLog: () => kimiProvider.readLocalLog({ store: deps.store }, { retainAll: true }),
+              readStore,
+              writeStore,
+              deleteStore,
+              onProgress: sendProgress
+            });
+          } catch (error) {
+            if (!error || error.code !== 'WSL_LOG_ROOT_UNAVAILABLE') throw error;
+            const wslDistros = Array.isArray(error.wslDistros) ? error.wslDistros : [];
+            try {
+              const incremental = await scanLocalLogIncremental({
+                providerId: 'kimi',
+                readLocalLog: () => kimiProvider.readLocalLog({ store: deps.store }),
+                onProgress: sendProgress
+              });
+              return { skipped: true, reason: 'wsl-unavailable', wslDistros, incremental };
+            } catch (incrementalError) {
+              return {
+                skipped: true,
+                reason: 'wsl-unavailable',
+                wslDistros,
+                incrementalError: describeSyncError(incrementalError)
+              };
+            }
+          }
+        });
+        if (summary.kimi && summary.kimi.reason === 'wsl-unavailable') {
+          warnings.push(wslSkipWarning(summary.kimi.wslDistros));
+          if (summary.kimi.incrementalError) {
+            warnings.push('Kimi 本机日志增量追加失败，稍后会自动重试：' + summary.kimi.incrementalError + '。');
+          }
+        }
+      } else {
+        summary.kimi = { daysRebuilt: 0, earliestDate: null, skipped: true };
+      }
+    } catch (error) {
+      skipProvider('kimi', error);
+    }
+
+    try {
+      const dshProvider = deps.registry.get('dsh');
+      if (dshProvider && typeof dshProvider.readLocalLog === 'function') {
+        summary.dsh = await runLocalLogExclusive('dsh', () => rescanLocalLogs({
+          providerId: 'dsh',
+          readLocalLog: () => dshProvider.readLocalLog({ store: deps.store }, { retainAll: true }),
           readStore,
           writeStore,
           deleteStore,
           onProgress: sendProgress
         }));
-    } else {
-      summary.codex = { daysRebuilt: 0, earliestDate: null, skipped: true };
-    }
-
-    const kimiProvider = deps.registry.get('kimi');
-    if (kimiProvider && typeof kimiProvider.readLocalLog === 'function') {
-      // 手动同步前刷新一次系统扫描,新出现的 WSL 发行版也能纳入
-      if (typeof deps.refreshKimiAutoRoots === 'function') {
-        await deps.refreshKimiAutoRoots();
+      } else {
+        summary.dsh = { daysRebuilt: 0, earliestDate: null, skipped: true };
       }
-      summary.kimi = await runLocalLogExclusive('kimi', () => rescanLocalLogs({
-        providerId: 'kimi',
-        readLocalLog: () => kimiProvider.readLocalLog({ store: deps.store }, { retainAll: true }),
-        readStore,
-        writeStore,
-        deleteStore,
-        onProgress: sendProgress
-      }));
-    } else {
-      summary.kimi = { daysRebuilt: 0, earliestDate: null, skipped: true };
+    } catch (error) {
+      skipProvider('dsh', error);
     }
 
-    const dshProvider = deps.registry.get('dsh');
-    if (dshProvider && typeof dshProvider.readLocalLog === 'function') {
-      summary.dsh = await runLocalLogExclusive('dsh', () => rescanLocalLogs({
-        providerId: 'dsh',
-        readLocalLog: () => dshProvider.readLocalLog({ store: deps.store }, { retainAll: true }),
-        readStore,
-        writeStore,
-        deleteStore,
-        onProgress: sendProgress
-      }));
-    } else {
-      summary.dsh = { daysRebuilt: 0, earliestDate: null, skipped: true };
-    }
+    if (warnings.length) summary.warnings = warnings;
 
     // 历史保留提示:最早日期落在保留窗口外时给出建议天数(只提示不擅改)
     const historyDays = deps.store.get('data.historyDays');

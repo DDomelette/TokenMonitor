@@ -247,3 +247,47 @@ test('sync:history returns a retention hint for older history and broadcasts eve
   assert.deepEqual(broadcasts, [['providers:changed', [], { providerId: '__all__', channel: 'all' }]]);
   assert.equal(pollAllCalls, 1);
 });
+test('sync:history 单路失败不阻断其它平台，并将提示返回设置页', async () => {
+  freshHarness();
+  codexRuntime.rebuild = async () => {
+    const error = new Error('Codex usage migration failed');
+    error.code = 'LOCAL_LOG_RESCAN_INCOMPLETE';
+    throw error;
+  };
+  setupIPC(buildDeps());
+  const summary = await fakeIpc.handleMap.get('sync:history')({ sender: { send() {} } });
+  assert.equal(summary.codex.skipped, true);
+  assert.equal(summary.codex.reason, 'failed');
+  assert.ok(Array.isArray(summary.warnings));
+  assert.match(summary.warnings.join('\n'), /Codex/);
+  assert.ok(summary.kimi && typeof summary.kimi.daysRebuilt === 'number');
+  assert.equal(pollAllCalls, 1);
+});
+
+test('sync:history 跳过不可用的 WSL Kimi 日志源，保留历史并增量追加本机数据', async () => {
+  freshHarness();
+  let incrementalCalls = 0;
+  kimiProvider = makeProvider('kimi', async (ctx, options) => {
+    if (options && options.retainAll) {
+      const error = new Error('WSL 日志目录暂不可用');
+      error.code = 'WSL_LOG_ROOT_UNAVAILABLE';
+      error.wslDistros = ['Ubuntu-24.04'];
+      throw error;
+    }
+    incrementalCalls += 1;
+    if (incrementalCalls === 1) return { records: [{ provider: 'kimi' }], complete: false, bytesRead: 64 };
+    return { records: [], complete: true, bytesRead: 0 };
+  });
+  setupIPC(buildDeps());
+  const summary = await fakeIpc.handleMap.get('sync:history')({ sender: { send() {} } });
+  assert.equal(incrementalCalls, 2);
+  assert.equal(summary.kimi.skipped, true);
+  assert.equal(summary.kimi.reason, 'wsl-unavailable');
+  assert.deepEqual(summary.kimi.wslDistros, ['Ubuntu-24.04']);
+  assert.equal(summary.kimi.incremental.records, 1);
+  assert.equal(summary.kimi.incremental.passes, 2);
+  assert.match(summary.warnings.join('\n'), /WSL/);
+  assert.match(summary.warnings.join('\n'), /Ubuntu-24\.04/);
+  assert.match(summary.warnings.join('\n'), /已跳过/);
+  assert.equal(pollAllCalls, 1);
+});
