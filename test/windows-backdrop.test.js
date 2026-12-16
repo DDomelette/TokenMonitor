@@ -96,17 +96,16 @@ test('windows apply the accent while hidden, then reveal on ready-to-show', () =
 test('visible windows recompose after DWM processes the hidden state', () => {
   const main = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
 
-  assert.match(main, /const appliedBackdropThemes = new WeakMap\(\)/);
-  assert.match(main, /const backdropRestoreTimers = new WeakMap\(\)/);
-  assert.match(main, /if \(previousTheme === backdropTheme\) return/);
-  assert.match(main, /previousTheme !== undefined && win\.isVisible\(\)/);
-  assert.match(main, /if \(refreshVisibleWindow\) win\.hide\(\)/);
-  // SWCA 前不能重置 backgroundMaterial,否则 DWM 会丢失 Accent 磨砂合成状态
-  const accentBranch = main.slice(main.indexOf('if (usesAccent) {'), main.indexOf('} else {', main.indexOf('if (usesAccent) {')));
-  assert.doesNotMatch(accentBranch, /setBackgroundMaterial\('none'\)/);
-  assert.match(main, /if \(refreshVisibleWindow\) restoreBackdropWindow\(win, wasFocused\)/);
-  assert.match(main, /if \(previousTimer\) clearTimeout\(previousTimer\)/);
-  assert.match(main, /var timer = setTimeout\(function \(\) \{[\s\S]*?\}, 40\)/);
+  assert.match(main, /require\('\.\/core\/backdrop-transition'\)/);
+  assert.match(main, /require\('\.\/core\/backdrop-material'\)/);
+  assert.match(main, /const backdropTransitions = createBackdropTransitionManager\(\)/);
+  assert.match(main, /backdropTransitions\.apply\(win, backdropTheme, function \(\) \{/);
+  assert.match(main, /backdropMaterials\.apply\(win, theme, usesAccent\)/);
+  assert.match(main, /backdropMaterials\.hasAccent\(win\)/);
+  const applyBackdropBody = main.slice(main.indexOf('function applyBackdropTo('), main.indexOf('\nfunction applyBackdropToAll('));
+  assert.doesNotMatch(applyBackdropBody, /win\.hide\(\)/);
+  assert.doesNotMatch(applyBackdropBody, /setBackgroundMaterial\('none'\)/);
+  assert.doesNotMatch(applyBackdropBody, /restoreBackdropWindow/);
 });
 
 test('preload and packaging expose what the accent path needs', () => {

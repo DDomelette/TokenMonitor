@@ -25,6 +25,8 @@ const { createTokenSpeedRuntime } = require('./core/token-speed-runtime');
 const { createMiniMode, MINI_WIDTH, MINI_HEIGHT } = require('./core/mini-mode');
 const { wakeMostRelevantWindow } = require('./core/startup-windows');
 const { createEdgeDock } = require('./core/edge-dock');
+const { createBackdropTransitionManager } = require('./core/backdrop-transition');
+const { createBackdropMaterialController } = require('./core/backdrop-material');
 const setupIPC = require('./ipc');
 const { captureSession } = require('./providers/deepseek/session');
 const {
@@ -735,27 +737,14 @@ function revealWhenReady(win) {
   setTimeout(reveal, 5000);
 }
 
-// 记录 Accent 已在哪些窗口生效:主题切换时决定 enable/clear,
-// 也用于失焦实心化(路线 B)与 Accent 持久透明的互斥
-const accentAppliedWindows = new WeakSet();
-// 记录每个窗口当前的原生材质。Windows 不会在已可见窗口上可靠地重算
-// Accent 模糊区;只有材质真正变化时才短暂隐藏并恢复,避免同主题刷新造成闪烁。
-const appliedBackdropThemes = new WeakMap();
-const backdropRestoreTimers = new WeakMap();
-
-// DWM 需要先实际处理隐藏状态,再重算 Accent;同一调用栈内立即 show 可能仍沿用旧 tint。
-// 延迟恢复并取消同窗口的旧任务,避免连续切换时窗口被过期的恢复操作抢先显示。
-function restoreBackdropWindow(win, wasFocused) {
-  var previousTimer = backdropRestoreTimers.get(win);
-  if (previousTimer) clearTimeout(previousTimer);
-  var timer = setTimeout(function () {
-    backdropRestoreTimers.delete(win);
-    if (win.isDestroyed()) return;
-    if (wasFocused || typeof win.showInactive !== 'function') win.show();
-    else win.showInactive();
-  }, 40);
-  backdropRestoreTimers.set(win, timer);
-}
+// 材质状态与切换时序分离：前者避免两套 DWM 机制互相污染，后者负责重建合成。
+const backdropMaterials = createBackdropMaterialController({
+  applyAccent,
+  clearAccent,
+  tintForTheme
+});
+// 每个窗口独立执行“隐藏 → 等待 DWM → 设置材质 → 恢复显示”，并取消过期任务。
+const backdropTransitions = createBackdropTransitionManager();
 
 // 与渲染端 resolveTheme 同语义:跟随系统主开关优先,亚克力为显式手动模式
 function resolveEffectiveTheme() {
@@ -783,34 +772,10 @@ function applyBackdropTo(win) {
   var theme = resolveEffectiveTheme();
   var usesAccent = isAcrylicTheme(theme) || (theme === 'shen-chan' && win === mainWindow);
   var backdropTheme = usesAccent ? theme : 'solid';
-  var previousTheme = appliedBackdropThemes.get(win);
-  if (previousTheme === backdropTheme) return;
 
-  // 可见窗口直接调用 SWCA 时,DWM 可能继续沿用旧的模糊区:普通 -> 亚克力
-  // 仍是实色,亚克力 -> 普通仍透明。材质变化时先隐藏,设置完成后恢复一次合成。
-  var refreshVisibleWindow = previousTheme !== undefined && win.isVisible();
-  var wasFocused = refreshVisibleWindow && win.isFocused();
-  if (refreshVisibleWindow) win.hide();
-  try {
-    if (usesAccent) {
-      // 不要先重置背景材质:它会重置 DWM 合成状态,
-      // 使紧随其后的 SWCA 虽然返回成功,窗口却仍显示为实色。失败时才回退官方材质。
-      var tint = theme === 'shen-chan' ? tintForTheme('shen-chan') : tintForTheme(theme);
-      if (applyAccent(win, { argb: tint })) {
-        accentAppliedWindows.add(win);
-      } else {
-        accentAppliedWindows.delete(win);
-        try { win.setBackgroundMaterial('acrylic'); } catch (_) {}
-      }
-    } else {
-      if (accentAppliedWindows.has(win) && clearAccent(win)) accentAppliedWindows.delete(win);
-      // 清掉 Accent 失败时可能设置过的官方材质,普通主题必须恢复实心背景。
-      try { win.setBackgroundMaterial('none'); } catch (_) {}
-    }
-    appliedBackdropThemes.set(win, backdropTheme);
-  } finally {
-    if (refreshVisibleWindow) restoreBackdropWindow(win, wasFocused);
-  }
+  backdropTransitions.apply(win, backdropTheme, function () {
+    backdropMaterials.apply(win, theme, usesAccent);
+  });
 }
 
 function applyBackdropToAll() {
@@ -822,7 +787,7 @@ function applyBackdropToAll() {
 
 // 路线 B:失焦实心化只在 Accent 未生效时下发,避免盖住 Accent 的持久透明
 function notifyFocusState(win, focused) {
-  if (!win || win.isDestroyed() || accentAppliedWindows.has(win)) return;
+  if (!win || win.isDestroyed() || backdropMaterials.hasAccent(win)) return;
   try {
     if (win.webContents.isDestroyed()) return;
     win.webContents.send('window:focus-state', focused);
