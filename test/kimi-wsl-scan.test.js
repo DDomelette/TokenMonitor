@@ -89,7 +89,11 @@ test('manual full rescan rolls back old usage and cursors when WSL is stopped', 
   await assert.rejects(rescanLocalLogs({
     providerId: 'kimi', readStore: store.get, writeStore: store.set,
     readLocalLog: () => readLocalLog({ store }, { retainAll: true, execFileImpl: execResult([]) })
-  }), { code: 'WSL_LOG_ROOT_UNAVAILABLE' });
+  }), (error) => {
+    assert.equal(error.code, 'WSL_LOG_ROOT_UNAVAILABLE');
+    assert.deepEqual(error.wslDistros, ['Ubuntu-24.04']);
+    return true;
+  });
   assert.deepEqual(store.get('usageDaily'), before.usageDaily);
   assert.deepEqual(store.get('localLogCursors.kimi'), before['localLogCursors.kimi']);
   assert.deepEqual(touched, []);
@@ -177,4 +181,26 @@ test('scanner rechecks before opening a file and resumes without losing its curs
   assert.equal(resumed.records.length, 1);
   assert.equal((await scanFileBatch({ ...options, canAccessPath: async () => true })).records.length, 0);
   assert.equal(store.get('cursors')[remoteFile].offset, 1234);
+});
+
+test('manual full rescan treats a missing WSL log root as unavailable while the distro runs', async (t) => {
+  const store = fixture(t);
+  const before = structuredClone(store.data);
+  const originalAccess = fs.promises.access.bind(fs.promises);
+  t.mock.method(fs.promises, 'access', async (target, ...args) => {
+    if (wslDistroFromPath(target)) {
+      throw Object.assign(new Error('not found'), { code: 'ENOENT' });
+    }
+    return originalAccess(target, ...args);
+  });
+  await assert.rejects(rescanLocalLogs({
+    providerId: 'kimi', readStore: store.get, writeStore: store.set,
+    readLocalLog: () => readLocalLog({ store }, { retainAll: true, execFileImpl: execResult(['Ubuntu-24.04']) })
+  }), (error) => {
+    assert.equal(error.code, 'WSL_LOG_ROOT_UNAVAILABLE');
+    assert.deepEqual(error.wslDistros, ['Ubuntu-24.04']);
+    return true;
+  });
+  assert.deepEqual(store.get('usageDaily'), before.usageDaily);
+  assert.deepEqual(store.get('localLogCursors.kimi'), before['localLogCursors.kimi']);
 });

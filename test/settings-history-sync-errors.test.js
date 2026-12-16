@@ -1,0 +1,102 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const source = fs.readFileSync(path.resolve(__dirname, '../src/renderer/js/settings-window.js'), 'utf8');
+
+// 只加载同步提示相关函数，在最小 DOM 桩上验证用户实际看到的文案。
+function loadSubmitHarness(invoke) {
+  const start = source.indexOf('  function showHistorySyncProgress');
+  assert.ok(start >= 0, 'history sync UI block exists');
+  const end = source.indexOf('  function createConnectionControls', start);
+  assert.ok(end > start, 'history sync block is bounded');
+  const elements = {
+    historySyncBtn: { disabled: false, textContent: '同步历史数据' },
+    historySyncProgress: { textContent: '', hidden: true },
+    historySyncResult: { textContent: '', hidden: true },
+    historySyncRetentionBtn: { hidden: true, textContent: '', onclick: null }
+  };
+  const context = {
+    window: {
+      api: {
+        invoke: () => invoke()
+      }
+    },
+    document: {
+      getElementById: (id) => elements[id] || null
+    }
+  };
+  vm.createContext(context);
+  vm.runInContext(source.slice(start, end), context);
+  return { context, elements };
+}
+
+async function flush() {
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+test('WSL 日志源不可用时显示跳过提示而不是同步失败', async () => {
+  const summary = {
+    deepseek: { monthsFetched: 0, monthsFailed: [], earliestDate: '2026-04-17' },
+    codex: { daysRebuilt: 20, earliestDate: '2026-10-26' },
+    kimi: {
+      skipped: true,
+      reason: 'wsl-unavailable',
+      wslDistros: ['Ubuntu-24.04'],
+      incremental: { records: 3, passes: 2, bytesRead: 128, complete: true }
+    },
+    dsh: { daysRebuilt: 60, earliestDate: '2026-09-13' },
+    warnings: [
+      '在 WSL（Ubuntu-24.04）中未找到 Kimi 日志，对应程序可能未启动或已不再使用；已跳过该来源，现有 Kimi 历史已保留。'
+    ]
+  };
+  const { context, elements } = loadSubmitHarness(() => Promise.resolve(summary));
+  context.submitHistorySync();
+  await flush();
+  const result = elements.historySyncResult.textContent;
+  assert.equal(elements.historySyncResult.hidden, false);
+  assert.match(result, /Kimi:.*跳过/);
+  assert.match(result, /WSL/);
+  assert.match(result, /未找到/);
+  assert.match(result, /^提示：/m);
+  assert.doesNotMatch(result, /Kimi:重建/);
+  assert.equal(elements.historySyncProgress.textContent, '');
+  assert.equal(elements.historySyncBtn.disabled, false);
+});
+
+test('本机日志重扫未完成时显示扫描未完成原因', async () => {
+  const { context, elements } = loadSubmitHarness(() => Promise.reject(new Error(
+    "Error invoking remote method 'sync:history': Error: Local log rescan incomplete for kimi"
+  )));
+  context.submitHistorySync();
+  await flush();
+  assert.equal(
+    elements.historySyncProgress.textContent,
+    '同步失败：本机日志扫描未在限定轮次内完成，请稍后重试。'
+  );
+  assert.equal(elements.historySyncBtn.disabled, false);
+});
+
+test('Codex 本机日志重建失败时显示具体原因', async () => {
+  const { context, elements } = loadSubmitHarness(() => Promise.reject(new Error(
+    "Error invoking remote method 'sync:history': Error: Codex usage migration failed"
+  )));
+  context.submitHistorySync();
+  await flush();
+  assert.equal(
+    elements.historySyncProgress.textContent,
+    '同步失败：Codex 本机日志读取失败，请稍后重试。'
+  );
+});
+
+test('未知同步失败保留通用兜底提示', async () => {
+  const { context, elements } = loadSubmitHarness(() => Promise.reject(new Error(
+    "Error invoking remote method 'sync:history': Error: unexpected failure"
+  )));
+  context.submitHistorySync();
+  await flush();
+  assert.equal(elements.historySyncProgress.textContent, '同步失败,请稍后重试。');
+});
