@@ -84,10 +84,11 @@ test('macOS packaging generates the configured icon before electron-builder runs
   assert.match(builder, /mac:\r?\n(?:.*\r?\n)*?  icon: assets\/icon\.icns\r?\n/);
 });
 
-test('CI performs a clean macOS package build instead of only checking a path string', () => {
-  const workflow = read('.github/workflows/ci.yml');
-  assert.match(workflow, /mac-package:/);
-  assert.match(workflow, /runs-on: macos-latest/);
+test('CI builds an unsigned Apple Silicon package and checks its executable architecture', () => {
+  const workflow = read('.github/workflows/ci.yml').split('mac-package:')[1].split('windows-package:')[0];
+  assert.match(workflow, /runs-on: macos-26-intel/);
   assert.match(workflow, /CSC_IDENTITY_AUTO_DISCOVERY: false/);
-  assert.match(workflow, /run: npm run build:mac -- --publish never\s*$/m);
+  assert.match(workflow, /run: npm ci --cpu=arm64/);
+  assert.match(workflow, /run: npm run build:mac -- --arm64 --publish never\s*$/m);
+  assert.match(workflow, /run: lipo .* -verify_arch arm64/);
 });
