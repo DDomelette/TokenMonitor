@@ -96,7 +96,7 @@ test('chart components reference the palette instead of private hard-coded serie
   assert.match(trends, /theme\.modelColors/);
   assert.match(trends, /colorWithAlpha\(trendColor/);
   assert.match(providers, /theme\.providerColors\[provider\.id\]/);
-  const css = read('renderer/src/styles.css');
+  const css = require('./helpers/renderer-source.cjs').styles();
   const tooltip = css.slice(css.indexOf('.heatmap-tooltip {'), css.indexOf('@keyframes heatmap-tip-in'));
   assert.match(tooltip, /var\(--chart-tooltip-bg\)/);
   assert.match(tooltip, /var\(--chart-tooltip-text\)/);
@@ -119,7 +119,7 @@ test('fee, quota, mini cards and provider health consume the same semantic regis
   assert.equal(providerColor('codex'), 'var(--provider-codex)');
   assert.equal(providerColor('missing'), 'var(--primary)');
 
-  const styles = read('renderer/src/styles.css');
+  const styles = require('./helpers/renderer-source.cjs').styles();
   assert.match(styles, /\.fee-card-surface\s*\{[^}]*var\(--fee-card-glow\)/);
   assert.match(styles, /\.quota-bar-fill\.low\s*\{[^}]*var\(--status-success\)/);
   assert.match(styles, /\.quota-bar-fill\.mid\s*\{[^}]*var\(--status-warning\)/);

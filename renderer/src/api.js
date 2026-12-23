@@ -1,6 +1,10 @@
 // window.api 的 React 侧封装(IPC 白名单见 src/preload/preload.js)。
 const api = window.api;
 
+export function refreshDashboard() {
+  return api.invoke('refresh:dashboard');
+}
+
 export function getProviders() {
   return api.invoke('get:providers');
 }
@@ -29,8 +33,29 @@ export function getBounds() {
   return api.invoke('get:bounds');
 }
 
+// 同一渲染进程共享设置快照。广播可先于首次读取返回，以最新广播为准。
+let settingsSnapshot;
+let pendingSettings;
+let subscribed = false;
 export function getSettings() {
-  return api.invoke('get:settings');
+  if (!subscribed) {
+    subscribed = true;
+    api.on('settings:loaded', (settings) => {
+      settingsSnapshot = settings;
+      pendingSettings = null;
+    });
+  }
+  if (settingsSnapshot) return Promise.resolve(settingsSnapshot);
+  if (!pendingSettings) {
+    const request = api.invoke('get:settings').then((settings) => {
+      if (pendingSettings === request) settingsSnapshot = settings;
+      return settingsSnapshot || settings;
+    }).finally(() => {
+      if (pendingSettings === request) pendingSettings = null;
+    });
+    pendingSettings = request;
+  }
+  return pendingSettings;
 }
 
 export function onProvidersChanged(cb) {
@@ -42,6 +67,7 @@ export function onTokenSpeedChanged(cb) {
 }
 
 export function saveSetting(key, value) {
+  settingsSnapshot = pendingSettings = null;
   return api.invoke('settings:save', { key, value });
 }
 

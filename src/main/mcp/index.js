@@ -1,6 +1,7 @@
 // MCP 服务运行时:装配 token/tools/server,提供开关与连接信息。
 const { ensureMcpToken, rotateMcpToken } = require('./token');
 const { buildToolHandlers } = require('./tools');
+const { serializeService } = require('../core/service-lifecycle');
 const { startMcpServer } = require('./server');
 const { effectiveUsageDaily } = require('../core/dsh-usage-merge');
 
@@ -30,7 +31,7 @@ function startMCP(deps) {
     if (server || !isEnabled()) return;
     try {
       const token = ensureMcpToken(store);
-      server = await startMcpServer({ basePort, maxPort, token, handlers, logger });
+      server = await (deps.startServer || startMcpServer)({ basePort, maxPort, token, handlers, logger });
       logger.log('[mcp] listening at ' + server.url);
     } catch (e) {
       // MCP 启动失败不阻断主应用
@@ -46,9 +47,17 @@ function startMCP(deps) {
     await current.close();
   }
 
+  async function rotateToken() {
+    const token = rotateMcpToken(store);
+    if (server) {
+      await stop();
+      await start();
+    }
+    return token;
+  }
+
   return {
-    start,
-    stop,
+    ...serializeService({ start, stop, rotateToken }),
     isRunning: () => !!server,
     getConnectionInfo() {
       return {
@@ -58,14 +67,6 @@ function startMCP(deps) {
         url: server ? server.url : null,
         token: store.get('mcp.token') || null
       };
-    },
-    async rotateToken() {
-      const token = rotateMcpToken(store);
-      if (server) {
-        await stop();
-        await start();
-      }
-      return token;
     }
   };
 }

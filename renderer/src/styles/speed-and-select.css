@@ -1,0 +1,202 @@
+/* ======== Token 消耗速度：复用统计图的标题、图例与内容骨架 ======== */
+.token-speed-card {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+
+.token-speed-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.token-speed-icon {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  color: var(--primary-dark);
+}
+
+.token-speed-controls {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+/* 原生 select 的操作系统菜单无法跟随窗口主题，继续使用主题化下拉。 */
+.themed-select {
+  position: relative;
+  min-width: 0;
+  max-width: 112px;
+}
+
+.themed-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.3;
+  padding: 3px 6px;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 200ms ease-out, box-shadow 200ms ease-out;
+}
+
+.themed-select-trigger:hover,
+.themed-select.open .themed-select-trigger {
+  border-color: var(--primary);
+}
+
+.themed-select.open .themed-select-trigger {
+  box-shadow: 0 0 0 2px var(--control-active);
+}
+
+.themed-select-trigger svg {
+  flex-shrink: 0;
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.themed-select.open .themed-select-trigger svg { transform: rotate(180deg); }
+
+.themed-select-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.themed-select-label-compact { display: none; }
+
+.themed-select-menu {
+  position: fixed;
+  z-index: 10000;
+  background: var(--chart-tooltip-bg);
+  border: 1px solid var(--chart-tooltip-border);
+  border-radius: var(--radius-input);
+  box-shadow: var(--chart-tooltip-shadow);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  box-sizing: border-box;
+  transform-origin: top center;
+  animation: themed-select-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.themed-select-menu.drop-up {
+  transform-origin: bottom center;
+  animation-name: themed-select-in-up;
+}
+
+@keyframes themed-select-in {
+  from { opacity: 0; transform: translateY(-6px) scaleY(0.86); }
+  to { opacity: 1; transform: translateY(0) scaleY(1); }
+}
+
+@keyframes themed-select-in-up {
+  from { opacity: 0; transform: translateY(6px) scaleY(0.86); }
+  to { opacity: 1; transform: translateY(0) scaleY(1); }
+}
+
+.themed-select-option {
+  padding: 5px 8px;
+  font-size: 10px;
+  color: var(--chart-tooltip-text);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease-out;
+}
+
+.themed-select-option:focus-visible,
+.themed-select-option:hover { background: var(--control-hover); }
+
+.themed-select-option.selected {
+  color: var(--control-active-text);
+  font-weight: 600;
+}
+
+.usage-chart-legend.token-speed-legends {
+  display: flex;
+  max-height: 48px;
+  min-width: 0;
+  margin-bottom: 3px;
+}
+
+.token-speed-legend {
+  flex-wrap: nowrap;
+  gap: 3px 5px;
+  max-width: 160px;
+  font-size: 10px;
+}
+
+.token-speed-provider {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-chart-legend-mark.line.token-speed-dot { flex: 0 0 10px; }
+
+.token-speed-legend strong {
+  color: var(--text-primary);
+  font-size: 10px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.token-speed-rate-compact,
+.token-speed-rate-tiny { display: none; }
+
+.token-speed-delta,
+.token-speed-status {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.token-speed-chart { min-height: 0; }
+
+@container (max-width: 320px) {
+  .token-speed-card .usage-chart-header { flex-wrap: wrap; gap: 5px; }
+  .token-speed-card .usage-chart-subtitle { display: none; }
+  .token-speed-controls { width: 100%; margin-left: 0; }
+  .token-speed-controls .themed-select { flex: 1; max-width: none; }
+}
+
+@container (max-width: 220px) {
+  .token-speed-card .usage-chart-header { gap: 2px; }
+  .token-speed-title { gap: 4px; font-size: 10px; }
+  .token-speed-icon { width: 14px; height: 14px; flex-basis: 14px; }
+  .token-speed-controls { gap: 3px; }
+  .themed-select-trigger { border-radius: 5px; font-size: 8px; padding: 1px 3px; }
+  .themed-select-option { font-size: 8px; padding: 3px 5px; }
+  .usage-chart-legend.token-speed-legends { flex-wrap: nowrap; justify-content: space-between; gap: 1px; }
+  .token-speed-legend { flex-wrap: nowrap; gap: 1px; overflow: hidden; font-size: 8px; }
+  .token-speed-provider { display: none; }
+  .token-speed-legend strong { overflow: hidden; font-size: 8px; letter-spacing: 0; }
+  .token-speed-rate-full { display: none; }
+  .token-speed-rate-compact { display: inline; }
+  .token-speed-delta,
+  .token-speed-status { display: none; }
+  .usage-chart-legend-mark.line.token-speed-dot { width: 4px; height: 2px; flex-basis: 4px; }
+  .token-speed-card .usage-chart-body { min-height: 20px; }
+}
+
+@container (max-width: 120px) {
+  .token-speed-card .themed-select-label-full,
+  .token-speed-card .token-speed-rate-compact { display: none; }
+  .token-speed-card .themed-select-label-compact,
+  .token-speed-card .token-speed-rate-tiny { display: inline; }
+  .token-speed-card .themed-select-trigger svg { width: 7px; height: 7px; }
+}

@@ -4,51 +4,35 @@ const { rollupDshRecords } = require('./usage-records');
 const {
   PUSH_USAGE_KEY, PUSH_COST_KEY, mergeDshKeys, mergeDshCosts
 } = require('../../core/dsh-usage-merge');
+const { COVERAGE_KEY, recordCoverage } = require('../../core/dsh-coverage');
 const { filterUsageDaily } = require('../../core/usage-retention');
 
-function cloneValue(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
+const { snapshotReader } = require('../../core/log-state');
 
-function setNested(target, key, value) {
-  const parts = key.split('.');
-  let current = target;
-  while (parts.length > 1) {
-    const part = parts.shift();
-    if (!current[part] || typeof current[part] !== 'object') current[part] = {};
-    current = current[part];
-  }
-  current[parts[0]] = value;
-}
-
-function commitDshPushRecords(store, records, options = {}) {
+function commitDshPushRecords(target, records, options = {}) {
+  const store = snapshotReader(target);
   const diagnostics = options.diagnostics || {};
   const nowMs = options.nowMs === undefined ? Date.now() : options.nowMs;
   const retainAll = options.retainAll === true;
-  const extraWrites = options.extraWrites && typeof options.extraWrites === 'object' ? options.extraWrites : {};
+  const extraWrites = { ...options.extraWrites };
 
   const rolled = rollupDshRecords(records, diagnostics, nowMs);
   const historyDays = store && typeof store.get === 'function' ? store.get('data.historyDays') : undefined;
   const usageDailyAdd = retainAll ? rolled.usageDaily : filterUsageDaily(rolled.usageDaily, historyDays, nowMs);
   const usageDailyCostAdd = retainAll ? rolled.usageDailyCost : filterUsageDaily(rolled.usageDailyCost, historyDays, nowMs);
+  if (options.rootId) {
+    extraWrites[COVERAGE_KEY] = recordCoverage(store.get(COVERAGE_KEY), 'push', options.rootId, records, usageDailyAdd);
+  }
   const usageDaily = mergeDshKeys(store.get('usageDailyPush'), usageDailyAdd);
   const usageDailyCost = mergeDshCosts(store.get('usageDailyCostPush'), usageDailyCostAdd);
 
-  const snapshot = store && store.store;
-  if (snapshot && typeof snapshot === 'object') {
-    const copy = cloneValue(snapshot);
-    copy[PUSH_USAGE_KEY] = usageDaily;
-    copy[PUSH_COST_KEY] = usageDailyCost;
-    Object.keys(extraWrites).forEach((key) => { setNested(copy, key, extraWrites[key]); });
-    store.store = copy;
-  } else {
-    const writes = {
-      [PUSH_USAGE_KEY]: usageDaily,
-      [PUSH_COST_KEY]: usageDailyCost
-    };
-    Object.keys(extraWrites).forEach((key) => { writes[key] = extraWrites[key]; });
-    store.set(writes);
-  }
+  const writes = {
+    [PUSH_USAGE_KEY]: usageDaily,
+    [PUSH_COST_KEY]: usageDailyCost,
+    ...extraWrites
+  };
+  if (store.commit) store.commit(writes);
+  else store.set(writes);
   return { records, usageDaily, usageDailyCost };
 }
 

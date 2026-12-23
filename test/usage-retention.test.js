@@ -145,11 +145,11 @@ test('both local-log providers filter rolled-up records before merging unless re
       /opts && opts\.retainAll\s*\?\s*rolled\s*:\s*filterUsageDaily\(rolled, store\.get\('data\.historyDays'\), nowMs\)/
     );
     assert.match(source, /scanFileBatch\(\{/);
-    assert.match(source, /cursorKey:\s*CURSOR_KEY/);
+    assert.match(source, /cursorKey:\s*CURSOR_KEY|pendingCursors:\s*cursors/);
   });
 });
 
-test('DeepSeek persistence filters expired days without clearing fetched-month markers', () => {
+test('DeepSeek persistence filters expired days and scopes fetched-month markers to retention', () => {
   const source = fs.readFileSync(
     path.resolve(__dirname, '../src/main/providers/deepseek/index.js'),
     'utf8'
@@ -158,10 +158,10 @@ test('DeepSeek persistence filters expired days without clearing fetched-month m
   assert.match(source, /require\('\.\.\/\.\.\/core\/usage-retention'\)/);
   assert.match(
     source,
-    /if \(!isRetainedDay\(d\.date, store\.get\('data\.historyDays'\)\)\) return;/
+    /if \(!isRetainedDay\(d\.date, historyDays\)\) return;/
   );
   assert.match(source, /const done = new Set\(store\.get\(FETCHED_MONTHS_KEY\) \|\| \[\]\);/);
-  assert.doesNotMatch(source, /delete\(FETCHED_MONTHS_KEY\)|set\(FETCHED_MONTHS_KEY, \[\]\)/);
+  assert.match(source, /backfillHistoryDays'\) !== days/);
 });
 
 test('retention setting changes and startup cleanup use the same physical boundary', () => {
@@ -174,17 +174,34 @@ test('retention setting changes and startup cleanup use the same physical bounda
     'utf8'
   );
 
-  assert.match(bootstrapSource, /const \{ pruneUsageDaily, pruneDshPushUsage \} = require\('\.\/core\/usage-retention'\);/);
-  assert.match(
-    bootstrapSource,
-    /afterInitialize:\s*\(\)\s*=>\s*\{\s*pruneUsageDaily\(storeModule\);\s*pruneDshPushUsage\(storeModule\);\s*\}/
-  );
-  assert.match(bootstrapSource, /loadMain:\s*\(\)\s*=>\s*require\('\.\/index'\)/);
-  assert.match(writerSource, /const \{ pruneUsageDaily, pruneDshPushUsage, normalizeHistoryDays \} = require\('\.\/usage-retention'\);/);
-  assert.match(
-    writerSource,
-    /if \(targetKey === 'data\.historyDays'\) \{\s*pruneUsageDaily\(deps\.store\);\s*pruneDshPushUsage\(deps\.store\);\s*\}/
-  );
+  assert.match(bootstrapSource, /afterInitialize:\s*\(\)\s*=>\s*\{\s*pruneUsageHistory\(storeModule\);/);
+  assert.match(writerSource, /pruneUsageHistory\(deps\.store, Date\.now\(\), value\)/);
+});
+
+test('retention commits the selected range, both ledgers and event coverage together', () => {
+  const { pruneUsageHistory } = loadRetention();
+  let writes = 0;
+  const old = 'dsh:2026-08-02', recent = 'dsh:2026-08-05';
+  let snapshot = { data: { historyDays: 90 }, providers: { deepseek: { sessionToken: 'preserved' } } };
+  for (const key of ['usageDaily', 'usageDailyCost', 'usageDailyPush', 'usageDailyCostPush', 'dshCoverage']) {
+    snapshot[key] = { [old]: {}, [recent]: {} };
+  }
+  snapshot.usageDaily['deepseek:2026-08-02'] = { total: 99 };
+  const store = {
+    get(key) { return key.split('.').reduce((v, k) => v?.[k], snapshot); },
+    get store() { return snapshot; },
+    set store(next) { writes++; snapshot = next; }
+  };
+  pruneUsageHistory(store, NOW, 3);
+  assert.equal(writes, 1);
+  assert.equal(snapshot.data.historyDays, 3);
+  assert.equal(snapshot.providers.deepseek.sessionToken, 'preserved');
+  assert.equal(snapshot.providers.deepseek.syncedCoverage['2026-08'], '2026-08-03');
+  for (const key of ['usageDaily', 'usageDailyCost', 'usageDailyPush', 'usageDailyCostPush', 'dshCoverage']) {
+    assert.deepEqual(Object.keys(snapshot[key]), [recent]);
+  }
+  pruneUsageHistory(store, NOW);
+  assert.equal(writes, 1);
 });
 
 test('startup cleanup runs after store initialization and before the main process loads', async () => {

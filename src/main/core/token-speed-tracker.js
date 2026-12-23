@@ -103,6 +103,10 @@ function createTokenSpeedTracker(options = {}) {
       state.rawDay = dayKey;
       state.rawTotal = total;
       state.observed = true;
+    } else if (Number.isFinite(observation.liveTokens)) {
+      state.logicalTotal += normalizeTotal(observation.liveTokens);
+      state.rawDay = dayKey;
+      state.rawTotal = total;
     } else if (dayKey !== state.rawDay) {
       state.logicalTotal += total;
       state.rawDay = dayKey;
@@ -117,6 +121,28 @@ function createTokenSpeedTracker(options = {}) {
 
     if (state.sourceStatus === 'unavailable') state.gapPending = true;
     state.sourceStatus = 'ok';
+  }
+
+  // 仅回填上次确实断采期间、已存在采样点对应的事件。历史补录不在当前时刻造峰值。
+  function restoreGap(providerId, since, events) {
+    const state = requireState(providerId);
+    const points = state.points;
+    const end = points.at(-1)?.time;
+    const rows = events.filter(row => row.time > since && row.time <= end && row.tokens > 0)
+      .sort((a, b) => a.time - b.time);
+    if (!rows.length) return;
+    let index = 0;
+    let added = 0;
+    for (const point of points) {
+      if (point.time <= since) continue;
+      while (index < rows.length && rows[index].time <= point.time) {
+        added += normalizeTotal(rows[index++].tokens);
+      }
+      point.total += added;
+      if (!point.valid) point.gapBefore = true;
+      point.valid = true;
+    }
+    state.logicalTotal += added;
   }
 
   function rebaseline(observation) {
@@ -271,6 +297,7 @@ function createTokenSpeedTracker(options = {}) {
 
   return {
     observe,
+    restoreGap,
     rebaseline,
     markUnavailable,
     setDelayed,

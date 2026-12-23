@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import TitleBar from './components/TitleBar.jsx';
 import StatusBar from './components/StatusBar.jsx';
-import Dashboard from './components/Dashboard.jsx';
+import LoadBoundary from './components/LoadBoundary.jsx';
 import { ChartRangeProvider } from './components/ChartRange.jsx';
 import MiniView from './components/MiniView.jsx';
 import { initProviders } from './store.js';
@@ -10,6 +10,8 @@ import { installSettingsOpenBridge } from './settings-bridge.js';
 import { installThemeSync } from './theme-sync.js';
 import { installLayoutLockSync } from './layout-lock.js';
 import { installLayoutResetSync } from './layout-reset-sync.js';
+
+const Dashboard = React.lazy(() => import('./components/Dashboard.jsx'));
 
 initProviders();
 
@@ -21,7 +23,9 @@ export default function App() {
   const [editing, setEditing] = useState(false);
   const [layoutLocked, setLayoutLocked] = useState(true);
   const [dashboardGeneration, setDashboardGeneration] = useState(0);
-  const [miniMode, setMiniMode] = useState(false);
+  const [miniMode, setMiniMode] = useState(null);
+  const [settingsError, setSettingsError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   // 先订阅实时广播，再读取启动快照；慢响应不能覆盖已经到达的新状态。
   useEffect(() => {
@@ -35,12 +39,14 @@ export default function App() {
     });
     getSettings().then((s) => {
       if (active && liveRevision === initialRevision) setMiniMode(readMiniMode(s));
-    }).catch(() => {});
+    }).catch(() => {
+      if (active && liveRevision === initialRevision) setSettingsError(true);
+    });
     return () => {
       active = false;
       if (typeof off === 'function') off();
     };
-  }, []);
+  }, [attempt]);
 
   useEffect(() => installSettingsOpenBridge(on, send), []);
 
@@ -54,19 +60,19 @@ export default function App() {
     dispatchThemeApplied: (theme) => window.dispatchEvent(
       new CustomEvent('tokenmonitor:theme-applied', { detail: { theme } })
     )
-  }), []);
+  }), [attempt]);
 
   useEffect(() => installLayoutLockSync({
     getSettings,
     on,
     onChange: setLayoutLocked
-  }), []);
+  }), [attempt]);
 
   useEffect(() => installLayoutResetSync({
     getSettings,
     on,
     onReset: () => setDashboardGeneration((generation) => generation + 1)
-  }), []);
+  }), [attempt]);
 
   useEffect(() => {
     if (layoutLocked) setEditing(false);
@@ -90,7 +96,19 @@ export default function App() {
     if (!layoutLocked) setEditing((current) => !current);
   };
 
-  // 缩放已由系统原生处理(resizable: true),不再渲染应用层 ResizeHandles
+  if (miniMode === null) {
+    return (
+      <div id="app" className="startup-state" role={settingsError ? 'alert' : 'status'}>
+        {settingsError ? (
+          <>读取设置失败 <button onClick={() => {
+            setSettingsError(false);
+            setAttempt(n => n + 1);
+          }}>重试</button></>
+        ) : '正在读取设置…'}
+      </div>
+    );
+  }
+
   // 迷你模式无标题栏(双击微缩窗口或托盘菜单恢复);key 切换触发淡入过渡,
   // 遮住窗口缩放与内容重排之间的一帧闪烁
   return (
@@ -108,7 +126,11 @@ export default function App() {
           : (
             <>
               <ChartRangeProvider>
-                <Dashboard key={dashboardGeneration} editing={effectiveEditing} />
+                <LoadBoundary>
+                  <React.Suspense fallback={<div className="startup-state" role="status">正在加载仪表盘…</div>}>
+                    <Dashboard key={dashboardGeneration} editing={effectiveEditing} />
+                  </React.Suspense>
+                </LoadBoundary>
               </ChartRangeProvider>
               <StatusBar />
             </>

@@ -140,7 +140,7 @@ test('today-card decoration overflow is clipped outside measured content', () =>
   const path = require('node:path');
   const root = path.resolve(__dirname, '..');
   const card = fs.readFileSync(path.join(root, 'renderer/src/components/FeeCard.jsx'), 'utf8');
-  const styles = fs.readFileSync(path.join(root, 'renderer/src/styles.css'), 'utf8');
+  const styles = require('./helpers/renderer-source.cjs').styles();
 
   assert.match(card, /className="fee-card-decorations" aria-hidden="true">\s*<span className="shen-deco shen-bite b1"/);
   assert.match(styles, /\.fee-card-decorations\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0;[^}]*overflow:\s*hidden;/s);

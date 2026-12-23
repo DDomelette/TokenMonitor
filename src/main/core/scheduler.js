@@ -1,5 +1,6 @@
 // 多 Provider 调度器:每 provider 按 capability 独立定时器轮询 usage/quota/balance。
 // 所有可见轮询状态转换都会广播;相同 channel 的重复错误保持静默。
+const { beijingDateParts } = require('./beijing-calendar');
 const { httpGet } = require('./http');
 const { summarizeProviderError } = require('./provider-error-summary');
 const {
@@ -29,6 +30,9 @@ function startScheduler({
   const timers = [];
   const states = Object.create(null);
   const inflight = new Map();
+  const localLogBoundaries = new Map();
+  let stopped = false;
+  let pendingKimiWatch = null;
 
   function getProxyUrl() {
     if (typeof getProxyInput === 'function') return getProxyInput();
@@ -144,6 +148,9 @@ function startScheduler({
     const message = summarizeProviderError(error);
     const auth = isAuthError(error);
     const previous = st.channelErrors[channel];
+    if (channel === 'localLog' && provider.id === 'kimi') {
+      st.localLogStatus = { ...st.localLogStatus, state: 'error' };
+    }
 
     if (!previous || previous.message !== message || previous.auth !== auth) {
       st.failureSequence += 1;
@@ -155,7 +162,7 @@ function startScheduler({
       };
     }
 
-    if (auth && st.authStatus !== 'expired') {
+    if (auth && !independentBalance(provider, channel) && st.authStatus !== 'expired') {
       st.authStatus = 'expired';
       st.authStatusChangedAt = Date.now();
     }
@@ -170,7 +177,7 @@ function startScheduler({
     st.lastFetchedAt = fetchedAt;
     delete st.channelErrors[channel];
 
-    if (st.authStatus !== 'ok') {
+    if (!independentBalance(provider, channel) && st.authStatus !== 'ok') {
       st.authStatus = 'ok';
       st.authStatusChangedAt = Date.now();
     }
@@ -215,8 +222,15 @@ function startScheduler({
     return inflight.get(key) || runExclusive(providerId, channel, fn);
   }
 
+  // 部分平台的余额使用独立 API Key。余额状态不参与网页登录的过期与恢复。
+  function independentBalance(provider, channel) {
+    return channel === 'balance' && typeof provider.canFetchBalance === 'function';
+  }
+
   async function pollBalance(provider) {
-    if (!canPollProtected(provider)) return;
+    if (independentBalance(provider, 'balance')) {
+      if (!provider.canFetchBalance(ctxFor(provider))) return;
+    } else if (!canPollProtected(provider)) return;
     try {
       const balance = await provider.fetchBalance(ctxFor(provider));
       recordSuccess(provider, 'balance', balance);
@@ -230,12 +244,9 @@ function startScheduler({
       notifyUsageUnavailable(provider, 'usage');
       return;
     }
-    const now = new Date();
+    const { month, year } = beijingDateParts(Date.now());
     try {
-      const usage = await provider.fetchUsage(ctxFor(provider), {
-        month: now.getMonth() + 1,
-        year: now.getFullYear()
-      });
+      const usage = await provider.fetchUsage(ctxFor(provider), { month, year });
       recordSuccess(provider, 'usage', usage);
       notifyUsageObservation(provider, 'usage');
     } catch (error) {
@@ -262,7 +273,7 @@ function startScheduler({
     }
   }
 
-  async function pollLocalLog(provider) {
+  async function pollLocalLog(provider, options) {
     try {
       const ctx = ctxFor(provider);
       if (provider.id === 'dsh' && typeof provider.shouldPollLocalLog === 'function'
@@ -270,25 +281,37 @@ function startScheduler({
         // push 模式/活跃 source:跳过本轮文件扫描,不产生错误状态。
         return;
       }
-      // Provider 先把增量合并进 usageDaily,随后按真实新增记录决定是否刷新界面。
-      // Codex 经由运行时 FIFO 协调器串行化所有写操作;其它 provider 直接读取。
-      // dsh 的 readLocalLog 接受 opts.diagnostics(行解析/截断尾行等计数);
-      // 其余 provider 保持原调用形态不变。
       const diagnostics = {};
-      const batch = (provider.id === 'codex' && codexUsageRuntime)
-        ? await codexUsageRuntime.runIncremental((scanOptions) =>
-          provider.readLocalLog(ctx, scanOptions)
-        )
-        : (provider.id === 'dsh'
-            ? await provider.readLocalLog(ctx, { diagnostics })
-            : await provider.readLocalLog(ctx));
-      const records = Array.isArray(batch) ? batch : batch.records;
-      const changed = Array.isArray(records) && records.length > 0;
-      const recovered = recordChannelRecovery(provider, 'localLog', false);
-      if (changed || recovered) touch(provider.id, changed ? 'localLog' : 'status');
-      notifyUsageObservation(provider, 'localLog', {
-        scanComplete: Array.isArray(batch) || batch.complete !== false
-      });
+      const kimi = provider.id === 'kimi';
+      if (kimi) ctx.localLogBoundaries = localLogBoundaries;
+      // 同一通道沿用 runOnce 的互斥，分批让出事件循环。无进展或关闭时不再追赶。
+      for (let pass = 0; pass < 64 && !stopped; pass++) {
+        const batch = (provider.id === 'codex' && codexUsageRuntime)
+          ? await codexUsageRuntime.runIncremental((scanOptions) => provider.readLocalLog(ctx, scanOptions))
+          : (provider.id === 'dsh'
+              ? await provider.readLocalLog(ctx, { diagnostics })
+              : await provider.readLocalLog(ctx, kimi && options?.fromWatcher ? { localOnly: true } : undefined));
+        const records = Array.isArray(batch) ? batch : batch.records;
+        const changed = Array.isArray(records) && records.length > 0;
+        if (!provider.capabilities.quota && !provider.capabilities.webUsage && !provider.capabilities.balance) {
+          ensureState(provider).lastFetchedAt = Date.now();
+        }
+        const st = ensureState(provider);
+        const status = batch.localLogStatus;
+        const statusChanged = status && (status.state !== st.localLogStatus?.state
+          || status.lastRecordAt !== st.localLogStatus?.lastRecordAt
+          || status.deferredFiles !== st.localLogStatus?.deferredFiles);
+        if (status) st.localLogStatus = status;
+        const recovered = recordChannelRecovery(provider, 'localLog', false);
+        if (changed || recovered || statusChanged) touch(provider.id, changed ? 'localLog' : 'status');
+        const scanComplete = Array.isArray(batch) || batch.complete !== false;
+        const detail = { scanComplete };
+        if (batch.liveByDay) detail.liveByDay = batch.liveByDay;
+        if (batch.priorUsage) detail.priorUsage = batch.priorUsage;
+        notifyUsageObservation(provider, 'localLog', detail);
+        if (!kimi || scanComplete || !batch.bytesRead || !batch.advanced) break;
+        await new Promise(resolve => setImmediate(resolve));
+      }
       // 非零解析诊断打一行日志,便于观测遥测数据完整性(坏行/截断尾行/版本不符等)。
       const diagnosticKeys = Object.keys(diagnostics).filter((key) => diagnostics[key] > 0);
       if (diagnosticKeys.length) {
@@ -333,19 +356,33 @@ function startScheduler({
   }
 
   // 手动触发(测试/立即刷新)。
-  async function poll(providerId, channel) {
+  async function poll(providerId, channel, options) {
     const provider = registry.get(providerId);
     const spec = Object.hasOwn(channels, channel) ? channels[channel] : null;
     if (!provider || !spec || typeof provider[spec.method] !== 'function') return;
-    await runOnce(providerId, channel, () => spec.poll(provider));
+    // 日志变更可能发生在本轮已经读完该文件之后。最多排一个尾随扫描，避免等到下次分钟轮询。
+    if (providerId === 'kimi' && channel === 'localLog' && options?.fromWatcher && inflight.has('kimi:localLog')) {
+      if (!pendingKimiWatch) {
+        pendingKimiWatch = runExclusive(providerId, channel, () => {
+          pendingKimiWatch = null;
+          if (!stopped) return spec.poll(provider, options);
+        });
+      }
+      return pendingKimiWatch;
+    }
+    await runOnce(providerId, channel, () => spec.poll(provider, options));
   }
 
   async function pollAll() {
     const network = [];
     const localLogs = [];
+    const failedChannels = [];
     for (const provider of registry.list()) {
       supportedChannels(provider).forEach((channel) => {
-        (channel === 'localLog' ? localLogs : network).push(() => poll(provider.id, channel));
+        (channel === 'localLog' ? localLogs : network).push(async () => {
+          await poll(provider.id, channel);
+          if (states[provider.id]?.channelErrors[channel]) failedChannels.push({ providerId: provider.id, channel });
+        });
       });
     }
     // 网络最多两路并发;本地扫描保持顺序,无需等待网络超时才刷新本机用量。
@@ -353,6 +390,7 @@ function startScheduler({
       while (queue.length) await queue.shift()();
     };
     await Promise.all([drain(network), drain(network), drain(localLogs)]);
+    return { failedChannels };
   }
 
   function getState(providerId) {
@@ -368,7 +406,9 @@ function startScheduler({
         capabilities: provider.capabilities,
         authStatus: st.authStatus || 'ok',
         quota: st.quota || null,
+        localLogStatus: st.localLogStatus || null,
         quotaFetchedAt: st.quotaFetchedAt || null,
+        quotaCached: !!st.quota && (!st.lastFetchedAt || !!st.channelErrors?.quota || st.authStatus !== 'ok'),
         lastError: st.lastError || null,
         lastErrorChannel: st.lastErrorChannel || null,
         lastFailedAt: st.lastFailedAt || null,
@@ -379,6 +419,7 @@ function startScheduler({
   }
 
   function stop() {
+    stopped = true;
     timers.forEach((timer) => clearInterval(timer));
     timers.length = 0;
   }

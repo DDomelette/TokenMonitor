@@ -5,7 +5,8 @@ const { UsageFetcher: DefaultUsageFetcher } = require('../../../providers/deepse
 const { tokenExpiryMs: defaultTokenExpiryMs, DEFAULT_AUTH_PATH } = require('../../../providers/codex/auth');
 const { parseRolloutLine, DEFAULT_ROOT: defaultCodexRoot, MATCH: codexMatch } = require('../../../providers/codex/locallog');
 const { DEFAULT_CRED_PATH } = require('../../../providers/kimi/auth');
-const { parseWireLine, DEFAULT_ROOTS: defaultKimiRoots, MATCH: kimiMatch } = require('../../../providers/kimi/locallog');
+const { parseWireLine, resolveKimiLogRoots, MATCH: kimiMatch } = require('../../../providers/kimi/locallog');
+const { wslDistroFromPath } = require('../../../providers/kimi/wsl-roots');
 const { findMatchingFiles, readJsonlSample } = require('../readonly-log');
 const { httpGet: defaultHttpGet } = require('../../../core/http');
 
@@ -185,21 +186,34 @@ function localLogResult(roots, match, parser, fsApi, pathApi) {
   if (!files.length) {
     return { status: 'fail', summary: 'No readable local session log was found', errorCode: 'LOCAL_LOG_NOT_FOUND', metadata: { matchingFiles: 0, sampledLines: 0, parsedRecords: 0 } };
   }
-  const lines = readJsonlSample({ file: files[0], fs: fsApi });
-  if (lines === null) {
-    return { status: 'fail', summary: 'Local log sample could not be read safely', errorCode: 'LOCAL_LOG_UNREADABLE', metadata: { matchingFiles: files.length, sampledLines: 0, parsedRecords: 0 } };
+  const kimi = match === kimiMatch;
+  if (kimi) {
+    const modified = new Map();
+    for (const file of files) {
+      try { modified.set(file, fsApi.lstatSync(file).mtimeMs); } catch (_) {}
+    }
+    files.sort((a, b) => (modified.get(b) || 0) - (modified.get(a) || 0));
   }
-  let parsedRecords = 0;
-  try {
-    for (const line of lines) if (typeof parser === 'function' && parser(line)) parsedRecords += 1;
-  } catch (_) {
-    return { status: 'fail', summary: 'Local log sample could not be parsed safely', errorCode: 'LOCAL_LOG_PARSE_FAILED', metadata: { matchingFiles: files.length, sampledLines: lines.length, parsedRecords: 0 } };
+  const metadata = { matchingFiles: files.length, sampledLines: 0, parsedRecords: 0 };
+  let readable = false;
+  for (const file of files.slice(0, kimi ? 5 : 1)) {
+    const lines = readJsonlSample({ file, fs: fsApi });
+    if (lines === null) continue;
+    readable = true;
+    metadata.sampledLines += lines.length;
+    try {
+      for (const line of lines) if (typeof parser === 'function' && parser(line)) metadata.parsedRecords++;
+    } catch (_) {
+      return { status: 'fail', summary: 'Local log sample could not be parsed safely', errorCode: 'LOCAL_LOG_PARSE_FAILED', metadata };
+    }
+    if (!kimi || metadata.parsedRecords) {
+      return { status: 'pass', summary: 'Local log sample was read without advancing a cursor', metadata };
+    }
   }
-  return {
-    status: 'pass',
-    summary: 'Local log sample was read without advancing a cursor',
-    metadata: { matchingFiles: files.length, sampledLines: lines.length, parsedRecords }
-  };
+  if (readable) {
+    return { status: 'skipped', summary: 'No usage records in the sampled lines. Recent usage could not be verified.', metadata };
+  }
+  return { status: 'fail', summary: 'Local log sample could not be read safely', errorCode: 'LOCAL_LOG_UNREADABLE', metadata };
 }
 
 function quotaFailure() {
@@ -252,11 +266,13 @@ function createProviderChecks(dependencies = {}) {
   const codexAuthPath = safePath(configuredCodexAuthPath, DEFAULT_AUTH_PATH);
   const codexSessionsRoot = safePath(configuredCodexSessionsRoot || safeSynchronousStoreValue(readStore, 'providers.codex.localLogRoot'), defaultCodexRoot);
   const kimiCredPath = safePath(configuredKimiCredPath, DEFAULT_CRED_PATH);
-  const customKimiSessionsRoot = safePath(
-    configuredKimiSessionsRoot || safeSynchronousStoreValue(readStore, 'providers.kimi.localLogRoot'),
-    ''
-  );
-  const kimiSessionsRoot = customKimiSessionsRoot ? [customKimiSessionsRoot] : defaultKimiRoots();
+  function kimiSessionsRoot() {
+    const custom = safePath(configuredKimiSessionsRoot, '');
+    const roots = custom ? [custom] : resolveKimiLogRoots({
+      get: key => safeSynchronousStoreValue(readStore, key)
+    }, fsApi);
+    return roots.filter(root => !wslDistroFromPath(root));
+  }
 
   function deepseekApiKey() {
     return safeConfiguredValue(configuredApiKey, readStore, 'providers.deepseek.apiKey');
@@ -361,8 +377,8 @@ function createProviderChecks(dependencies = {}) {
       if (!snapshot) return { status: 'fail', summary: 'Kimi credential file is unreadable', errorCode: 'KIMI_AUTH_UNREADABLE', metadata: { configured: false } };
       return { status: 'pass', summary: 'Kimi credential file is readable', metadata: { configured: snapshot.hasAccessToken, hasRefreshToken: snapshot.hasRefreshToken, expiry: snapshot.expiry } };
     }),
-    definition('kimi.sessions', 'Kimi local sessions', 'kimi-local-log', 'local', LOCAL_TIMEOUT_MS, () => sessionResult(kimiSessionsRoot, kimiMatch, fsApi, pathApi)),
-    definition('kimi.local-log', 'Kimi local log sample', 'kimi-local-log', 'local', LOCAL_TIMEOUT_MS, () => localLogResult(kimiSessionsRoot, kimiMatch, configuredWireParser || parseWireLine, fsApi, pathApi)),
+    definition('kimi.sessions', 'Kimi local sessions', 'kimi-local-log', 'local', LOCAL_TIMEOUT_MS, () => sessionResult(kimiSessionsRoot(), kimiMatch, fsApi, pathApi)),
+    definition('kimi.local-log', 'Kimi local log sample', 'kimi-local-log', 'local', LOCAL_TIMEOUT_MS, () => localLogResult(kimiSessionsRoot(), kimiMatch, configuredWireParser || parseWireLine, fsApi, pathApi)),
     definition('kimi.quota', 'Kimi quota endpoint', 'kimi-auth', 'remote', REMOTE_TIMEOUT_MS, async (context) => {
       const snapshot = kimiSnapshot();
       if (!snapshot || !snapshot.hasAccessToken) return { status: 'skipped', summary: 'Kimi access token is not configured', metadata: { credentialState: 'missing' } };

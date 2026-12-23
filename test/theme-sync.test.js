@@ -190,7 +190,7 @@ test('final theme stylesheet is loaded last and covers all main-window surface c
   assert.match(source, /\.content::-webkit-scrollbar-thumb/);
 
   assert.match(mainSource, /import '\.\/shen-chan\.css';\s*import '\.\.\/\.\.\/src\/shared\/palette\.css';/);
-  const styles = fs.readFileSync(path.resolve(__dirname, '../renderer/src/styles.css'), 'utf8');
+  const styles = require('./helpers/renderer-source.cjs').styles();
   assert.match(palette, /--chart-tooltip-bg:/);
   assert.match(styles, /\.heatmap-tooltip\s*\{[^}]*var\(--chart-tooltip-bg\)/);
 });

@@ -92,6 +92,7 @@ async function scanCandidateBatch({
   openCandidate,
   canAccessPath,
   getCursor,
+  validateCursor,
   diagnostics,
   nowMs,
   chunkBytes,
@@ -124,11 +125,13 @@ async function scanCandidateBatch({
       continue;
     }
     try {
-      stat = await fsp.stat(candidate.filePath);
+      stat = candidate.stat || await fsp.stat(candidate.filePath);
     } catch (_) {
       continue;
     }
 
+    // 单个迁移中的文件可以暂缓，其余会话仍在同一批中提交。
+    if (validateCursor && validateCursor(cursor, stat, identity) === false) continue;
     let replaced;
     if (isReplaced) {
       replaced = await isReplaced(candidate, cursor, stat);
@@ -315,6 +318,12 @@ async function scanFileBatch({
   match,
   cursorStore,
   cursorKey,
+  prioritizeRecent = false,
+  initialSizes,
+  acceptUsage,
+  onUsage,
+  pendingCursors,
+  validateCursor,
   providerId,
   parseLine,
   diagnostics,
@@ -328,7 +337,7 @@ async function scanFileBatch({
     return { records: [], complete: true, bytesRead: 0 };
   }
 
-  const cursors = cursorStore.get(cursorKey) || {};
+  const cursors = pendingCursors || cursorStore.get(cursorKey) || {};
   const files = await walkFiles(root, match, canAccessPath);
   const candidates = files.map((filePath) => ({
     identity: filePath,
@@ -336,19 +345,35 @@ async function scanFileBatch({
     cursor: cursors[filePath] || { offset: 0, mtimeMs: 0 }
   }));
 
+  if (prioritizeRecent || initialSizes) {
+    // 追赶开始时记录各文件的末尾，后续以完整行的结束位置区分历史与新请求。
+    for (const item of candidates) {
+      if (canAccessPath && !(await canAccessPath(item.filePath))) continue;
+      try {
+        item.stat = await fsp.stat(item.filePath);
+        if (initialSizes) initialSizes.set(item.filePath, item.stat.size);
+      } catch (_) { /* 扫描时再试 */ }
+    }
+    if (prioritizeRecent) candidates.sort((a, b) => (b.stat?.mtimeMs || 0) - (a.stat?.mtimeMs || 0));
+  }
+
   let result;
   try {
     result = await scanCandidateBatch({
       candidates,
       canAccessPath,
+      validateCursor,
       parseLine,
-      onRecord({ record, cursor, records }) {
+      onRecord({ record, cursor, identity, records }) {
         if (record) {
           const usageTotal = Number(record.usageTotal);
           const duplicate = Number.isFinite(usageTotal)
             && Number.isFinite(Number(cursor.lastUsageTotal))
             && usageTotal === Number(cursor.lastUsageTotal);
-          if (!duplicate) records.push(Object.assign({ provider: providerId }, record));
+          if (!duplicate && (!acceptUsage || acceptUsage(record, cursor))) {
+            records.push(Object.assign({ provider: providerId }, record));
+            if (onUsage) onUsage(record, identity, cursor);
+          }
           if (Number.isFinite(usageTotal)) cursor.lastUsageTotal = usageTotal;
         }
         return cursor;
@@ -367,10 +392,12 @@ async function scanFileBatch({
       yieldToLoop
     });
   } catch (error) {
-    cursorStore.set(cursorKey, cursors);
+    if (!pendingCursors) cursorStore.set(cursorKey, cursors);
     throw error;
   }
 
+  // 暂时下线或迁移中的来源不能丢弃已读位置。调用方在成功重建后替换旧游标。
+  if (pendingCursors) return { ...result, fileCount: files.length };
   for (const cursorPath of Object.keys(cursors)) {
     // 多个根共享游标表,只清理当前根,不能顺带访问其它(可能已停止的 WSL)根。
     const relative = path.relative(root, cursorPath);

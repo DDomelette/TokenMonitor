@@ -46,6 +46,19 @@ function officialByDate(list, valueField) {
   return result;
 }
 
+// 近 30 天费用卡和图表统一按北京日期合并，线上响应优先，缺少的日期沿用本地数据。
+function mergeCostDaily(official, stored, today) {
+  const rows = new Map();
+  for (const date of dayList(today, 30).dates) {
+    const cost = stored?.['deepseek:' + date];
+    if (Number.isFinite(cost)) rows.set(date, { date, total: Math.max(0, cost) });
+  }
+  for (const row of Array.isArray(official) ? official : []) {
+    if (isValidBeijingDayKey(row?.date)) rows.set(row.date, row);
+  }
+  return [...rows.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
 function storedRecord(usageDaily, providerId, date) {
   const row = usageDaily && usageDaily[providerId + ':' + date];
   return row && typeof row === 'object' ? row : null;
@@ -157,4 +170,4 @@ function buildUsageCharts(options) {
   };
 }
 
-module.exports = { buildUsageCharts, normalizeDays, summarize };
+module.exports = { buildUsageCharts, mergeCostDaily, normalizeDays, summarize };

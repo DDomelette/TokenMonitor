@@ -1,7 +1,7 @@
 const { app, dialog, shell } = require('electron');
 const storeModule = require('./store');
 const { runStoreBootstrap } = require('./core/startup-recovery');
-const { pruneUsageDaily, pruneDshPushUsage } = require('./core/usage-retention');
+const { pruneUsageHistory } = require('./core/usage-retention');
 const { assertRendererBuild } = require('./core/renderer-entry');
 
 const gotTheLock = app.requestSingleInstanceLock();
@@ -19,8 +19,7 @@ if (!gotTheLock) {
         shell,
         storeModule,
         afterInitialize: () => {
-          pruneUsageDaily(storeModule);
-          pruneDshPushUsage(storeModule);
+          pruneUsageHistory(storeModule);
         },
         loadMain: () => require('./index'),
         logger: console

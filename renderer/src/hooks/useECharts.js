@@ -4,10 +4,23 @@
 // 尺寸稳定(150ms 无变化)后按新宽高重建 option:密度配置(字体/网格/标签间隔/hideOverlap)
 // 是 build 时按当时宽高算死的,只 resize 不重建会导致坐标轴标签按旧尺寸被隐藏。
 // 返回 { update } 供外部显式推送;ResizeObserver 自适应容器尺寸。
-import { useEffect, useRef } from 'react';
-import echarts from '../lib/echarts.js';
+import { useEffect, useRef, useState } from 'react';
 
 export default function useECharts(ref, buildOption, deps) {
+  const [echarts, setEngine] = useState(null);
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    import('../lib/echarts.js').then(module => {
+      if (active) setEngine(module.default);
+    }).catch(() => {
+      if (active) setError(true);
+    });
+    return () => { active = false; };
+  }, [attempt]);
+
   const chartRef = useRef(null);
   const applyDataRef = useRef(null);
   // 始终持有最新 buildOption,避免惰性 init 用到首帧闭包的旧数据
@@ -16,7 +29,7 @@ export default function useECharts(ref, buildOption, deps) {
 
   useEffect(() => {
     const dom = ref.current;
-    if (!dom) return;
+    if (!dom || !echarts) return;
     let rebuildTimer = 0;
     let leaveTimer = 0;
     let interacting = false;
@@ -96,13 +109,16 @@ export default function useECharts(ref, buildOption, deps) {
       chartRef.current = null;
       delete dom.__chart;
     };
-  }, [ref]);
+  }, [ref, echarts]);
 
   useEffect(() => {
     if (applyDataRef.current) applyDataRef.current();
   }, deps || []);
 
   return {
+    loading: !echarts && !error,
+    error,
+    retry: () => { setError(false); setAttempt(n => n + 1); },
     update: (option) => {
       if (chartRef.current) chartRef.current.setOption(option);
     },

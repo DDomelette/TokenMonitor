@@ -1,9 +1,10 @@
+const { assertDayCoverage, assertCursorCoverage } = require('../../core/log-state');
 // Codex 归档日志用量的事务性影子重建。
 // 先在独立内存影子 store 中联合扫描活动/归档两个目录,得到完整 codex:* 日汇总与
 // UUID 游标,再通过一次 `store.store = nextStore` 提交,绝不分步写入。
 const { rollupDaily } = require('../../core/locallog');
 const { mergeDailyUsage } = require('../../core/daily-usage');
-const { scanCodexLogBatch } = require('./locallog');
+const { scanCodexLogBatch, rolloutIdentity } = require('./locallog');
 
 const CODEX_ARCHIVE_MIGRATION_KEY = 'localLogMigrations.codexArchiveUuidCursorV1';
 const CODEX_MIGRATION_FIELD = 'codexArchiveUuidCursorV1';
@@ -132,13 +133,17 @@ function cloneStoreData(value) {
 
 // 提交影子重建:读取提交瞬间的最新 store.store,只替换 codex:* 与 Codex 游标/
 // 迁移标记,其它行原样保留,并通过一次 `store.store = nextStore` 原子写入。
-function replaceCodexSnapshot(store, shadow) {
+function replaceCodexSnapshot(store, shadow, verifyCoverage = false) {
   const nextStore = cloneStoreData(store && store.store);
 
   const usageDaily = nextStore[USAGE_DAILY_KEY]
     && typeof nextStore[USAGE_DAILY_KEY] === 'object'
     ? nextStore[USAGE_DAILY_KEY]
     : {};
+  if (verifyCoverage) {
+    assertDayCoverage('codex', usageDaily, shadow.usageDaily);
+    assertCursorCoverage('codex', nextStore.localLogCursors?.codex, shadow.cursors, { identity: rolloutIdentity });
+  }
   Object.keys(usageDaily).forEach((key) => {
     if (key.indexOf(CODEX_PREFIX) === 0) delete usageDaily[key];
   });
@@ -166,8 +171,12 @@ function replaceCodexSnapshot(store, shadow) {
 
 // 构建影子状态后提交,返回 summary。
 async function rebuildCodexUsage({ store, ...buildOptions }) {
+  const days = store.get?.('data.historyDays');
   const shadow = await buildCodexShadow(buildOptions);
-  replaceCodexSnapshot(store, shadow);
+  if (days !== store.get?.('data.historyDays')) {
+    throw Object.assign(new Error('同步期间保留天数已变更，请重新同步'), { code: 'RETENTION_CHANGED' });
+  }
+  replaceCodexSnapshot(store, shadow, true);
   return shadow.summary;
 }
 

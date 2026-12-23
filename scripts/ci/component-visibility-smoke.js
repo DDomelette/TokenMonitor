@@ -82,7 +82,22 @@ app.whenReady().then(async () => {
     if (level >= 2) console.error('[renderer]', message);
   });
 
+  const loaded = [];
+  win.webContents.session.webRequest.onBeforeRequest((details, callback) => {
+    if (details.url.endsWith('.js')) loaded.push(path.basename(details.url));
+    callback({});
+  });
   await win.loadFile(path.join(root, 'renderer', 'dist', 'index.html'));
+  await waitFor(win, "document.querySelector('.mini-view')", 'mini startup');
+  assert.ok(loaded.some(name => name.startsWith('index-')), 'entry script should load');
+  assert.equal(loaded.some(name => /^(Dashboard|gridstack|echarts|zrender)-/.test(name)), false,
+    'mini startup should not load the dashboard or chart libraries');
+  assert.equal(await win.webContents.executeJavaScript('window.api.__settingsReads()'), 1);
+  await win.webContents.executeJavaScript(
+    `window.api.__emitSettings(${JSON.stringify(componentSettings(true))})`
+  );
+  await waitFor(win, "document.querySelector('.usage-chart-body .chart-container')?.__chart?.getOption()", 'lazy chart initialization');
+  assert.ok(loaded.some(name => name.startsWith('Dashboard-')), 'dashboard should load on demand');
   await waitFor(win, "document.querySelector('[data-component-id=\"token-line\"]')", 'initial token-line module');
   await waitFor(win, "document.querySelector('[data-component-id=\"cost-line\"]')", 'cost-line module');
 

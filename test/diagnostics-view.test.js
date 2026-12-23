@@ -411,6 +411,9 @@ function createSettingsHarness() {
   };
   context.window.window = context.window;
   context.window.document = document;
+  for (const filename of ['settings-history.js', 'settings-connections.js']) {
+    vm.runInNewContext(fs.readFileSync(path.join(root, 'src/renderer/js', filename), 'utf8'), context, { filename });
+  }
   const source = fs.readFileSync(path.join(root, 'src/renderer/js/settings-window.js'), 'utf8');
   vm.runInNewContext(source, context, { filename: 'settings-window.js' });
   return { document, sent, invoked };

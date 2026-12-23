@@ -460,7 +460,7 @@ test('fallback commit path applies all three keys in a single set call', async (
 
   const objectCalls = setCalls.filter((key) => typeof key === 'object' && key !== null);
   assert.equal(objectCalls.length, 1, 'fallback commit must be a single multi-key set');
-  assert.deepEqual(Object.keys(objectCalls[0]).sort(), ['localLogCursors.dsh', 'usageDaily', 'usageDailyCost']);
+  assert.deepEqual(Object.keys(objectCalls[0]).sort(), ['dshCoverage', 'localLogCursors.dsh', 'usageDaily', 'usageDailyCost']);
   assert.equal(store.get('usageDaily')['dsh:2026-08-14'].input, 100);
   assert.ok(store.get('usageDailyCost')['dsh:2026-08-14'] > 0);
   assert.ok(store.get('localLogCursors.dsh') && Object.keys(store.get('localLogCursors.dsh')).length >= 1);
@@ -494,9 +494,9 @@ test('fallback commit failure is rolled back by a single multi-key set restoring
 
   const objectCalls = calls.filter((key) => typeof key === 'object' && key !== null);
   assert.equal(objectCalls.length, 2, 'one failed commit set plus one restore set');
-  assert.deepEqual(Object.keys(objectCalls[0]).sort(), ['localLogCursors.dsh', 'usageDaily', 'usageDailyCost']);
-  assert.deepEqual(Object.keys(objectCalls[1]).sort(), ['localLogCursors.dsh', 'usageDaily', 'usageDailyCost']);
-  // 三键全部还原到提交前状态
+  assert.deepEqual(Object.keys(objectCalls[0]).sort(), ['dshCoverage', 'localLogCursors.dsh', 'usageDaily', 'usageDailyCost']);
+  assert.deepEqual(Object.keys(objectCalls[1]).sort(), ['dshCoverage', 'localLogCursors.dsh', 'usageDaily', 'usageDailyCost']);
+  // 账本、交集与游标全部还原到提交前状态
   assert.equal(store.get('usageDaily')['dsh:2026-08-14'].input, 100);
   assert.equal(store.get('usageDailyCost')['dsh:2026-08-14'], 0.1);
   assert.deepEqual(store.get('localLogCursors.dsh'), {}, 'cursors restored to the pre-commit state');

@@ -329,6 +329,7 @@ test('main creates, reuses, broadcasts to, and disposes the diagnostics window b
       getAppPath: () => 'C:\\app',
       isPackaged: false
     },
+    screen: Object.assign(new (require('node:events').EventEmitter)(), { getAllDisplays: () => [] }),
     BrowserWindow: FakeBrowserWindow,
     Tray: class { setToolTip() {} on() {} setContextMenu() {} destroy() {} },
     Menu: { buildFromTemplate: () => ({}) },

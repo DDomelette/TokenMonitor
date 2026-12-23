@@ -1,7 +1,8 @@
 // DeepSeek Provider 适配器:组装 usage/balance/session/proxy,对外暴露统一 ProviderAdapter 接口。
 const { UsageFetcher } = require('./usage');
 const { fetchBalance } = require('./balance');
-const { isRetainedDay } = require('../../core/usage-retention');
+const { isDeepStrictEqual } = require('node:util');
+const { isRetainedDay, retentionStartDay } = require('../../core/usage-retention');
 
 const fetcher = new UsageFetcher();
 
@@ -36,20 +37,23 @@ function requestOptionsFor(ctx) {
 // 形状与 codex/kimi 本地日志聚合一致(total/cached),并附加 models 供热力图和模型图。
 function persistDaily(store, dailyData) {
   if (!Array.isArray(dailyData) || !dailyData.length) return;
-  const usageDaily = store.get('usageDaily') || {};
+  const usageDaily = { ...store.get('usageDaily') };
+  const historyDays = store.get('data.historyDays');
   let changed = false;
   dailyData.forEach((d) => {
     if (!d || !d.date) return;
-    if (!isRetainedDay(d.date, store.get('data.historyDays'))) return;
+    if (!isRetainedDay(d.date, historyDays)) return;
     const total = Math.round(Number(d.total) || 0);
     if (total <= 0) return;
-    usageDaily['deepseek:' + d.date] = {
+    const row = {
       input: 0,
       cached: Math.round(Number(d.cacheHit) || 0),
       output: 0,
       total: total,
       models: (d.models || []).map((m) => ({ model: m.model, tokens: m.tokens }))
     };
+    if (isDeepStrictEqual(usageDaily['deepseek:' + d.date], row)) return;
+    usageDaily['deepseek:' + d.date] = row;
     changed = true;
   });
   if (changed) store.set('usageDaily', usageDaily);
@@ -58,13 +62,15 @@ function persistDaily(store, dailyData) {
 // 费用与 Token 使用相同的 provider:date 键，供 get:usage-charts 统一读取。
 function persistCostDaily(store, dailyData) {
   if (!Array.isArray(dailyData) || !dailyData.length) return;
-  const usageDailyCost = store.get('usageDailyCost') || {};
+  const usageDailyCost = { ...store.get('usageDailyCost') };
+  const historyDays = store.get('data.historyDays');
   let changed = false;
   dailyData.forEach((d) => {
     if (!d || !d.date) return;
-    if (!isRetainedDay(d.date, store.get('data.historyDays'))) return;
+    if (!isRetainedDay(d.date, historyDays)) return;
     const total = Number(d.total);
     if (!Number.isFinite(total) || total < 0) return;
+    if (usageDailyCost['deepseek:' + d.date] === total) return;
     usageDailyCost['deepseek:' + d.date] = total;
     changed = true;
   });
@@ -92,33 +98,38 @@ async function backfillMonths(store, token, month, year, requestOptions) {
   }
 }
 
-// 当月费用始终刷新；上月费用仍拼入返回值，保持“近 30 天花费”原有口径。
-// 更早月份只写入统一日聚合并记录抓取标记，不扩大旧 dashboard 的 dailyData。
+// 3 月初的近 30 天可能覆盖 1 月底。即使本地保留不足 30 天，也要补足展示窗口。
 async function backfillCostHistory(store, usage, token, requestOptions) {
   const current = Array.isArray(usage.cost.dailyData) ? usage.cost.dailyData : [];
   persistCostDaily(store, current);
   const done = new Set(store.get(FETCHED_COST_MONTHS_KEY) || []);
-  let previousDays = [];
+  const start = retentionStartDay(30);
+  const previousDays = new Map();
   for (let i = 1; i <= BACKFILL_COST_MONTHS; i++) {
     const date = new Date(usage.year, usage.month - 1 - i, 1);
     const year = date.getFullYear();
     const month = date.getMonth() + 1;
     const key = monthKey(year, month);
     // 上月为兼容旧 dashboard 每次取最新；更早月份静态回填一次即可。
-    if (i > 1 && done.has(key)) continue;
+    const inWindow = key >= start.slice(0, 7);
+    if (i > 1 && done.has(key) && !inWindow) continue;
     try {
       const result = await fetcher.fetchUsageCost(token, month, year, requestOptions);
       const days = result && Array.isArray(result.dailyData) ? result.dailyData : [];
       persistCostDaily(store, days);
-      done.add(key);
-      store.set(FETCHED_COST_MONTHS_KEY, Array.from(done));
-      if (i === 1) previousDays = days;
+      if (!done.has(key)) {
+        done.add(key);
+        store.set(FETCHED_COST_MONTHS_KEY, Array.from(done));
+      }
+      for (const day of days) {
+        if (day?.date && (i === 1 || day.date >= start)) previousDays.set(day.date, day);
+      }
     } catch (e) {
       break;
     }
   }
-  const existing = new Set(current.map((d) => d && d.date));
-  const extra = previousDays.filter((d) => d && d.date && !existing.has(d.date));
+  for (const day of current) previousDays.delete(day?.date);
+  const extra = [...previousDays.values()].sort((a, b) => a.date.localeCompare(b.date));
   usage.cost.dailyData = extra.concat(current);
 }
 
@@ -129,6 +140,10 @@ module.exports = {
 
   authStatus(ctx) {
     return ctx.store.get('providers.deepseek.sessionToken') ? 'ok' : 'missing';
+  },
+
+  canFetchBalance(ctx) {
+    return !!ctx.store.get('providers.deepseek.apiKey');
   },
 
   // 可选:余额(预付制)。
@@ -150,6 +165,13 @@ module.exports = {
       year,
       requestOptions
     ).then(async (usage) => {
+      const days = ctx.store.get('data.historyDays');
+      // 老标记不记录被保留窗口过滤掉的行。窗口变动后，重新验证历史月份一次。
+      if (days && ctx.store.get('providers.deepseek.backfillHistoryDays') !== days) {
+        ctx.store.set(FETCHED_MONTHS_KEY, []);
+        ctx.store.set(FETCHED_COST_MONTHS_KEY, []);
+        ctx.store.set('providers.deepseek.backfillHistoryDays', days);
+      }
       if (usage && usage.cost) await backfillCostHistory(ctx.store, usage, token, requestOptions);
       if (usage && usage.amount) persistDaily(ctx.store, usage.amount.dailyData);
       return backfillMonths(

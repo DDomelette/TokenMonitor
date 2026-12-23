@@ -2,27 +2,33 @@ import { useEffect, useState } from 'react';
 import { getTokenSpeed, onTokenSpeedChanged } from '../api.js';
 
 export default function useTokenSpeed() {
-  const [snapshot, setSnapshot] = useState(null);
-
+  const [value, setValue] = useState(null);
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
-    let liveRevision = 0;
-    const initialRevision = liveRevision;
-    const unsubscribe = onTokenSpeedChanged((value) => {
+    let received = false;
+    const unsubscribe = onTokenSpeedChanged((snapshot) => {
       if (!active) return;
-      liveRevision += 1;
-      setSnapshot(value);
+      received = true;
+      setValue(snapshot);
+      setError(false);
     });
-    getTokenSpeed()
-      .then((value) => {
-        if (active && liveRevision === initialRevision) setSnapshot(value);
-      })
-      .catch(() => {});
+    getTokenSpeed().then((snapshot) => {
+      if (!active || received) return;
+      setValue(snapshot);
+      setError(!snapshot);
+    }).catch(() => {
+      if (active && !received) setError(true);
+    });
     return () => {
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [attempt]);
 
-  return snapshot;
+  return {
+    value, error, loading: !value && !error,
+    retry() { setError(false); setAttempt(n => n + 1); }
+  };
 }

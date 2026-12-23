@@ -39,6 +39,7 @@ function sanitizeBounds(bounds) {
 function createMiniMode(options) {
   const opts = options || {};
   const store = opts.store;
+  const fitToDisplay = opts.fitToDisplay || (bounds => bounds);
   const getMainWindow = opts.getMainWindow || (() => null);
   const getEdgeDock = opts.getEdgeDock || (() => null);
   const tokenSpeedRuntime = opts.tokenSpeedRuntime || null;
@@ -47,6 +48,8 @@ function createMiniMode(options) {
   const onToggled = opts.onToggled || (() => {});
 
   let savedZoom = null;
+  let active = store?.get('window.miniMode') === true;
+  let size = miniSizeFor(store);
 
   // 迷你模式强制 zoom=1:用户 Ctrl+滚轮缩放会被 Chromium 按站点持久化,
   // 0.7 的缩放逐字会让 180×134 的窗口塞进 257px 视口,内容缩成一团显得"窗口太大"。
@@ -69,7 +72,7 @@ function createMiniMode(options) {
   }
 
   function isActive() {
-    return !!store && store.get('window.miniMode') === true;
+    return active;
   }
 
   function liveWindow() {
@@ -85,6 +88,23 @@ function createMiniMode(options) {
     onToggled();
   }
 
+  function syncSize() {
+    const win = liveWindow();
+    if (!win || !active) return false;
+    const next = miniSizeFor(store);
+    if (next.width === size.width && next.height === size.height) return false;
+    const dock = getEdgeDock();
+    if (dock?.getDockMeta?.()) dock.disable();
+    const current = win.getBounds();
+    // 先放开原有上限，避免由小切大时被系统钳回旧尺寸。
+    win.setMaximumSize(2400, 1600);
+    win.setMinimumSize(next.width, next.height);
+    win.setMaximumSize(next.width, next.height);
+    size = next;
+    win.setBounds(fitToDisplay({ ...current, ...size }));
+    return true;
+  }
+
   function enter() {
     const win = liveWindow();
     if (!win) return false;
@@ -96,7 +116,8 @@ function createMiniMode(options) {
     // 正常模式 bounds 先落盘,退出时原样恢复
     persistBounds();
     store.set('window.miniMode', true);
-    const size = miniSizeFor(store);
+    active = true;
+    size = miniSizeFor(store);
     win.setMinimumSize(size.width, size.height);
     // 窗口太小,原生缩放的边缘热区很容易被抓到:迷你模式禁用缩放,防止误拖把窗口撑大;
     // 最大尺寸一并锁定,任何路径都撑不大(始终以最小尺寸展示)
@@ -108,12 +129,12 @@ function createMiniMode(options) {
     const current = win.getBounds();
     // 位置记忆、尺寸始终取当前 MINI 规格(旧版本留下的大尺寸记忆不再沿用)
     const remembered = sanitizeBounds(store.get('window.miniBounds'));
-    win.setBounds({
+    win.setBounds(fitToDisplay({
       x: remembered ? remembered.x : current.x,
       y: remembered ? remembered.y : current.y,
       width: size.width,
       height: size.height
-    });
+    }));
     applyMiniZoom(win);
     afterChange();
     return true;
@@ -128,6 +149,7 @@ function createMiniMode(options) {
       try { dock.disable(); } catch (_) { /* 忽略,继续退出 */ }
     }
     store.set('window.miniMode', false);
+    active = false;
     // 先恢复可缩放,再解除尺寸限制;Windows 上紧接着的 setBounds 若仍按旧上限
     // 钳制(约束生效与 setBounds 存在竞态),推迟一拍再恢复正常尺寸
     win.setResizable(true);
@@ -143,7 +165,7 @@ function createMiniMode(options) {
     };
     setTimeout(() => {
       const w = liveWindow();
-      if (w) w.setBounds(target);
+      if (w === win && !active) w.setBounds(fitToDisplay(target));
     }, 0);
     restoreZoom(win);
     afterChange();
@@ -157,23 +179,23 @@ function createMiniMode(options) {
   // 启动时迷你模式被持久化:窗口按迷你尺寸/位置创建
   function applyOnCreate(win) {
     if (!win || !isActive()) return false;
-    const size = miniSizeFor(store);
+    size = miniSizeFor(store);
     win.setMinimumSize(size.width, size.height);
     win.setMaximumSize(size.width, size.height);
     win.setResizable(false);
     win.setMaximizable(false);
     const remembered = sanitizeBounds(store.get('window.miniBounds'));
     const current = win.getBounds();
-    win.setBounds({
+    win.setBounds(fitToDisplay({
       x: remembered ? remembered.x : current.x,
       y: remembered ? remembered.y : current.y,
       width: size.width,
       height: size.height
-    });
+    }));
     return true;
   }
 
-  return { isActive, toggle, enter, exit, applyOnCreate, applyMiniZoom, restoreZoom };
+  return { isActive, getSize: () => ({ ...size }), syncSize, toggle, enter, exit, applyOnCreate, applyMiniZoom, restoreZoom };
 }
 
 module.exports = {

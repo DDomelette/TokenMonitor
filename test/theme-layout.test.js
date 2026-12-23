@@ -6,7 +6,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 
 test('all themes share the shen-chan quota-bar box metrics', () => {
-  const base = fs.readFileSync(path.join(root, 'renderer/src/styles.css'), 'utf8');
+  const base = require('./helpers/renderer-source.cjs').styles();
   const shen = fs.readFileSync(path.join(root, 'renderer/src/shen-chan.css'), 'utf8');
   const baseRule = base.match(/\.quota-bar \{([^}]+)\}/);
   const shenRule = shen.match(/:root\[data-theme='shen-chan'\] \.quota-bar \{([^}]+)\}/);
@@ -20,7 +20,7 @@ test('all themes share the shen-chan quota-bar box metrics', () => {
 });
 
 test('theme changes synchronously schedule grid content refitting', () => {
-  const dashboard = fs.readFileSync(path.join(root, 'renderer/src/components/Dashboard.jsx'), 'utf8');
+  const dashboard = require('./helpers/renderer-source.cjs').dashboard();
 
   assert.match(dashboard, /window\.addEventListener\('tokenmonitor:theme-applied', refitAllContent\)/);
   assert.match(dashboard, /window\.removeEventListener\('tokenmonitor:theme-applied', refitAllContent\)/);

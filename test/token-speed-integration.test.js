@@ -23,7 +23,8 @@ test('main process owns one runtime and stops it before quitting', () => {
 });
 
 test('history sync, history retention and settings reset rebaseline or disable runtime', () => {
-  assert.match(ipc, /sync:history[\s\S]*?tokenSpeedRuntime\.rebaselineAll/);
+  const history = fs.readFileSync(path.join(root, 'src/main/core/history-sync-service.js'), 'utf8');
+  assert.match(history, /tokenSpeedRuntime\.rebaselineAll/);
   assert.match(index, /data\.historyDays[\s\S]*?rebaselineAll/);
   assert.match(ipc, /settings:reset[\s\S]*?tokenSpeedRuntime\.applySettings/);
 });

@@ -1,6 +1,6 @@
 // DSH 平台仪表盘数据(纯函数,无 electron 依赖,可单测)。
 // 输入为 store 键 'usageDaily' / 'usageDailyCost' 中 dsh: 前缀的日聚合,
-// 输出与 deepseek stats 同构的最小结构,供 get:dashboard 复用 buildCurvePoints。
+// 输出与 deepseek stats 同构的最小结构,供 get:dashboard 返回日统计。
 const { beijingDayKey } = require('./beijing-calendar');
 
 // 与 telemetrylog.MATCH 一致的日期形态校验:拒绝 usage-2026-13-99 之类非法日期键。

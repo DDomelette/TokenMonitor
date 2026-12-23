@@ -26,7 +26,7 @@ test('hook loads and subscribes to the dedicated speed snapshot', () => {
 
 test('registry routes token-speed as an embedded chart widget', () => {
   const runtime = fs.readFileSync(path.join(root, 'renderer/src/grid/widget-runtime.jsx'), 'utf8');
-  const styles = fs.readFileSync(path.join(root, 'renderer/src/styles.css'), 'utf8');
+  const styles = require('./helpers/renderer-source.cjs').styles();
   const definition = require('../src/renderer/js/layout/component-registry.js').get('token-speed');
   assert.match(runtime, /'token-speed': TokenSpeedCard/);
   assert.equal(definition.sizing, 'flexible');
@@ -52,7 +52,7 @@ test('token speed selectors use the themed custom dropdown (no native select)', 
   assert.match(customSelect, /createPortal/);
   assert.match(customSelect, /document\.body/);
   assert.match(customSelect, /getBoundingClientRect/);
-  const styles = fs.readFileSync(path.join(root, 'renderer/src/styles.css'), 'utf8');
+  const styles = require('./helpers/renderer-source.cjs').styles();
   assert.match(styles, /\.themed-select-trigger/);
   assert.match(styles, /\.themed-select-menu/);
   assert.match(styles, /\.themed-select-option\.selected/);
@@ -60,7 +60,7 @@ test('token speed selectors use the themed custom dropdown (no native select)', 
 });
 
 test('minimum card mode keeps the compact legend on one row so the curve remains visible', () => {
-  const styles = fs.readFileSync(path.join(root, 'renderer/src/styles.css'), 'utf8');
+  const styles = require('./helpers/renderer-source.cjs').styles();
   const compact = styles.slice(styles.indexOf('@container (max-width: 220px)'));
   assert.match(compact, /\.token-speed-legends\s*\{[^}]*flex-wrap:\s*nowrap/);
   assert.match(compact, /\.token-speed-provider\s*\{[^}]*display:\s*none/);

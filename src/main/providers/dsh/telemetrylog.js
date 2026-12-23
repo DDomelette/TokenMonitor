@@ -1,5 +1,5 @@
+const { snapshotReader } = require('../../core/log-state');
 // DSH usage 遥测文件解析 + 根目录解析。
-const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {
@@ -10,7 +10,8 @@ const {
 const { parseTelemetryLine, rollupDshRecords } = require('./usage-records');
 const { mergeDailyUsage } = require('../../core/daily-usage');
 
-const fsp = fs.promises;
+const { COVERAGE_KEY, recordCoverage } = require('../../core/dsh-coverage');
+const { deriveDshRootId } = require('../../core/dsh-collection-mode');
 
 // $DSH_HOME/telemetry/usage-YYYY-MM-DD.jsonl
 const DEFAULT_ROOT = () => path.join(os.homedir(), '.dsh', 'telemetry');
@@ -45,40 +46,15 @@ function cursorsChanged(stored, next) {
   return JSON.stringify(stored || {}) !== JSON.stringify(next || {});
 }
 
-// 快照式原子提交:usageDaily、usageDailyCost 与游标同属一份持久单元
-// (仿 codex commitUuidScanState;electron-store 的 store 快照替换失败时退化为逐键提交)。
-function commitTelemetryScanState(store, usageDaily, usageDailyCost, cursors) {
-  const snapshot = store && store.store;
-  if (snapshot && typeof snapshot === 'object') {
-    const copy = cloneStoreValue(snapshot);
-    copy.usageDaily = usageDaily;
-    copy.usageDailyCost = usageDailyCost;
-    copy.localLogCursors = Object.assign(
-      copy.localLogCursors && typeof copy.localLogCursors === 'object' ? copy.localLogCursors : {},
-      { dsh: cursors }
-    );
-    store.store = copy;
-    return;
-  }
-  // 回退路径(electron-store 无 store.store 快照时):单次多键 set 一次落盘
-  // (conf.set(object) 逐个应用键后整体 _write);dot 键 localLogCursors.dsh
-  // 写入嵌套路径且保留其他 provider 游标。失败时同样单次多键 set 还原三键
-  // (含游标),消除三次独立 set 之间的崩溃窗口。
-  const previous = {
-    'usageDaily': cloneStoreValue(store.get('usageDaily')) || {},
-    'usageDailyCost': cloneStoreValue(store.get('usageDailyCost')) || {},
-    [CURSOR_KEY]: cloneStoreValue(store.get(CURSOR_KEY)) || {}
-  };
+// 游标、双通道交集与本地账本必须同步落盘。
+function commitTelemetryScanState(store, usageDaily, usageDailyCost, cursors, coverage) {
+  const changes = { usageDaily, usageDailyCost, [CURSOR_KEY]: cursors, [COVERAGE_KEY]: coverage };
+  if (store.commit) return store.commit(changes);
+  const prior = Object.fromEntries(Object.keys(changes).map(key => [key, store.get(key) || {}]));
   try {
-    store.set({
-      'usageDaily': usageDaily,
-      'usageDailyCost': usageDailyCost,
-      [CURSOR_KEY]: cursors
-    });
+    store.set(changes);
   } catch (error) {
-    try {
-      store.set(previous);
-    } catch (_) { /* 保留原始提交失败 */ }
+    try { store.set(prior); } catch (_) { /* 保留原始错误 */ }
     throw error;
   }
 }
@@ -143,11 +119,12 @@ async function readLocalLog(ctx, opts) {
     && Number.isFinite(parsedNowMs)
     ? parsedNowMs
     : Date.now();
-  const root = resolveTelemetryRoot(store, process.env);
+  const initial = snapshotReader(store);
+  const root = resolveTelemetryRoot(initial, process.env);
   // Persist only new records or cursor advancement; empty scans do not rewrite the store.
-  const storedCursors = (store && store.get(CURSOR_KEY)) || {};
+  const storedCursors = (initial && initial.get(CURSOR_KEY)) || {};
   const batch = await scanTelemetryBatch({
-    store,
+    store: initial,
     root,
     parseLine: parseTelemetryLine,
     diagnostics,
@@ -158,27 +135,30 @@ async function readLocalLog(ctx, opts) {
     seenFingerprints: opts && opts.seenFingerprints
   });
   const records = batch.records;
-  let usageDaily = cloneStoreValue((store && store.get('usageDaily')) || {});
-  let usageDailyCost = cloneStoreValue((store && store.get('usageDailyCost')) || {});
-  if (records.length && store) {
+  if (!records.length && !cursorsChanged(storedCursors, batch.cursors)) return batch;
+  // 扫描期间其他平台可能已经写入。重新取一份快照后同步合并并提交。
+  const latest = snapshotReader(store);
+  let coverage = latest.get(COVERAGE_KEY) || {};
+  let usageDaily = latest.get('usageDaily') || {};
+  const usageDailyCost = { ...latest.get('usageDailyCost') };
+  if (records.length) {
+    const historyDays = latest.get('data.historyDays');
     const { filterUsageDaily } = require('../../core/usage-retention');
     const rolledAll = rollupDshRecords(records, diagnostics, nowMs);
     const daily = opts && opts.retainAll
       ? rolledAll.usageDaily
-      : filterUsageDaily(rolledAll.usageDaily, store.get('data.historyDays'), nowMs);
+      : filterUsageDaily(rolledAll.usageDaily, historyDays, nowMs);
+    coverage = recordCoverage(coverage, 'local', deriveDshRootId(root), records, daily);
     usageDaily = mergeDailyUsage(usageDaily, daily);
 
     const costDaily = opts && opts.retainAll
       ? rolledAll.usageDailyCost
-      : filterUsageDaily(rolledAll.usageDailyCost, store.get('data.historyDays'), nowMs);
+      : filterUsageDaily(rolledAll.usageDailyCost, historyDays, nowMs);
     Object.keys(costDaily).forEach((key) => {
       usageDailyCost[key] = Number(usageDailyCost[key] || 0) + Number(costDaily[key]);
     });
-    commitTelemetryScanState(store, usageDaily, usageDailyCost, batch.cursors || {});
-  } else if (store && cursorsChanged(storedCursors, batch.cursors)) {
-    // Persist cursor advancement even when a scan emits no records.
-    commitTelemetryScanState(store, usageDaily, usageDailyCost, batch.cursors || {});
   }
+  commitTelemetryScanState(latest, usageDaily, usageDailyCost, batch.cursors || {}, coverage);
   return batch;
 }
 

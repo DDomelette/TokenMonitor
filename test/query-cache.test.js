@@ -143,3 +143,22 @@ test('identical values keep the old reference and do not redraw value subscriber
   assert.equal(notifications, 1);
   unsubscribe();
 });
+
+test('inactive query limit preserves active subscriptions and unfinished loads', async () => {
+  const pending = deferred();
+  const cache = createQueryCache(key => key === 'busy' ? pending.promise : key, { maxInactive: 1 });
+  const off = cache.subscribe('visible', () => {});
+  const busy = cache.request('busy');
+  await cache.request('old');
+  await cache.request('latest');
+  assert.equal(cache.read('visible'), 'visible');
+  assert.equal(cache.read('old'), null);
+  assert.equal(cache.read('latest'), 'latest');
+  assert.equal(cache.request('busy'), busy);
+  pending.resolve(42);
+  await busy;
+  assert.equal(cache.read('busy'), 42);
+  assert.equal(cache.read('latest'), null);
+  off();
+  assert.equal(cache.read('visible'), 'visible');
+});

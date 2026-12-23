@@ -406,3 +406,74 @@ test('a rejected exclusive task frees the key so the next queued task still runs
     scheduler.stop();
   }
 });
+
+test('DeepSeek balance and website credentials recover and expire independently', async (t) => {
+  const store = makeFakeStore({ providers: { deepseek: { apiKey: 'test' } } });
+  let fail = false;
+  const adapter = {
+    ...require('../src/main/providers/deepseek'),
+    async fetchBalance() {
+      if (fail) throw new Error('HTTP 401');
+      return { total: 12 };
+    },
+    async fetchUsage() { throw new Error('HTTP 401'); }
+  };
+  const scheduler = startScheduler({ registry: makeRegistry([adapter]), store, broadcast() {}, intervals: false });
+  t.after(() => scheduler.stop());
+  const state = () => scheduler.getState('deepseek');
+  await scheduler.poll('deepseek', 'balance');
+  assert.equal(state().balance.total, 12);
+  assert.equal(state().authStatus, 'missing');
+  store.set('providers.deepseek.sessionToken', 'session');
+  fail = true;
+  await scheduler.poll('deepseek', 'balance');
+  assert.equal(state().lastErrorChannel, 'balance');
+  assert.notEqual(state().authStatus, 'expired');
+  await scheduler.poll('deepseek', 'usage');
+  fail = false;
+  await scheduler.poll('deepseek', 'balance');
+  assert.equal(state().authStatus, 'expired');
+  assert.equal(state().lastErrorChannel, 'usage');
+});
+
+test('Kimi change notifications during a scan queue exactly one trailing read', async (t) => {
+  let reads = 0;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const provider = {
+    id: 'kimi', capabilities: { localLog: true },
+    async readLocalLog() {
+      reads++;
+      if (reads === 1) await gate;
+      return { records: [], complete: true };
+    }
+  };
+  const scheduler = startScheduler({
+    registry: makeRegistry([provider]), store: makeFakeStore({}), broadcast() {}, intervals: false
+  });
+  t.after(() => scheduler.stop());
+  const first = scheduler.poll('kimi', 'localLog');
+  const pending = Array.from({ length: 5 }, () => scheduler.poll('kimi', 'localLog', { fromWatcher: true }));
+  assert.equal(reads, 1);
+  release();
+  await Promise.all([first, ...pending]);
+  assert.equal(reads, 2);
+});
+
+test('manual refresh reports only failed channels and clears them after recovery', async t => {
+  let fail = true;
+  const provider = {
+    id: 'kimi', capabilities: { localLog: true },
+    async readLocalLog() {
+      if (fail) throw new Error('offline');
+      return { records: [], complete: true };
+    }
+  };
+  const scheduler = startScheduler({
+    registry: makeRegistry([provider]), store: makeFakeStore({}), broadcast() {}, intervals: false
+  });
+  t.after(() => scheduler.stop());
+  assert.deepEqual((await scheduler.pollAll()).failedChannels, [{ providerId: 'kimi', channel: 'localLog' }]);
+  fail = false;
+  assert.deepEqual((await scheduler.pollAll()).failedChannels, []);
+});

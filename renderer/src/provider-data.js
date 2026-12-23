@@ -6,6 +6,7 @@ export function createProviderData(api) {
   let initialized = false;
   let revision = 0;
   const listeners = new Set();
+  let loadState = 'loading';
   const dashboards = createQueryCache((providerId) => api.getDashboard(providerId));
   const heatmaps = createQueryCache((key) => {
     const [provider, year] = JSON.parse(key);
@@ -17,6 +18,7 @@ export function createProviderData(api) {
   });
 
   function setProviders(snapshot) {
+    loadState = 'ready';
     providers = Array.isArray(snapshot) ? snapshot : [];
     listeners.forEach((listener) => listener());
   }
@@ -39,16 +41,24 @@ export function createProviderData(api) {
         // all 的明细与合计都不包含 Harness。
         return provider === providerId || (provider === 'all' && providerId !== 'dsh');
       });
-      // 图表按周期缓存；任一用量来源变化都可能影响对应日期与总计。
-      usageCharts.invalidate();
+      // 共享趋势图与热力图的 all 汇总均不包含 Harness。
+      if (providerId !== 'dsh') usageCharts.invalidate();
     }
   }
 
   function refreshProviders() {
-    const requestedAt = revision;
+    const requestedAt = ++revision;
+    if (loadState === 'error') {
+      loadState = 'loading';
+      listeners.forEach(listener => listener());
+    }
     return api.getProviders().then((snapshot) => {
       if (revision === requestedAt) setProviders(snapshot);
-    }).catch(() => {});
+    }).catch(() => {
+      if (revision !== requestedAt) return;
+      loadState = 'error';
+      listeners.forEach(listener => listener());
+    });
   }
 
   return {
@@ -57,6 +67,7 @@ export function createProviderData(api) {
     usageCharts,
     refreshProviders,
     getSnapshot: () => providers,
+    getLoadState: () => loadState,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

@@ -75,6 +75,11 @@ test('settings reset preserves Kimi migration state and history no longer presen
       }
     },
     'localLogMigrations.kimiTotalIncludesCached': true,
+    'providers.kimi.webAccessToken': 'access',
+    'providers.kimi.webRefreshToken': 'refresh',
+    'providers.kimi.webLinked': true,
+    'mcp.enabled': false,
+    'ingest.dsh.token': 'ingest',
     'window.opacity': 55
   });
 
@@ -91,7 +96,12 @@ test('settings reset preserves Kimi migration state and history no longer presen
   for (let resetCount = 0; resetCount < 2; resetCount += 1) {
     resetSettingsStore(store);
 
-    store.set('providers.kimi.localLogRoot', root);
+    assert.equal(store.get('providers.kimi.localLogRoot'), root);
+    assert.equal(store.get('providers.kimi.webAccessToken'), 'access');
+    assert.equal(store.get('providers.kimi.webRefreshToken'), 'refresh');
+    assert.equal(store.get('providers.kimi.webLinked'), true);
+    assert.equal(store.get('mcp.enabled'), false);
+    assert.equal(store.get('ingest.dsh.token'), 'ingest');
     const repeatedRecords = await readLocalLog({ store });
 
     assert.equal(repeatedRecords.records.length, 0);
@@ -103,4 +113,28 @@ test('settings reset preserves Kimi migration state and history no longer presen
     assert.deepEqual(store.get('localLogCursors.kimi'), expectedCursor);
     assert.equal(store.get('window.opacity'), undefined);
   }
+});
+
+test('snapshot reset replaces only window and layout preferences in a single write', () => {
+  let writes = 0;
+  let snapshot = {
+    providers: { kimi: { webLinked: true, webRefreshToken: 'test' } },
+    window: { width: 195, miniMode: true }, layout: [1],
+    mcp: { enabled: false }, data: { historyDays: 90 }
+  };
+  const store = {
+    defaults: { window: { width: 420, miniMode: false }, components: {}, layout: null, componentOrder: [] },
+    get store() { return snapshot; },
+    set store(next) { writes++; snapshot = next; },
+    get(key) { return key.split('.').reduce((v, k) => v?.[k], snapshot); },
+    set() { assert.fail('unexpected separate write'); },
+    clear() { assert.fail('unexpected clear'); }
+  };
+  resetSettingsStore(store);
+  assert.equal(writes, 1);
+  assert.equal(store.get('data.historyDays'), 90);
+  assert.equal(store.get('providers.kimi.webRefreshToken'), 'test');
+  assert.equal(store.get('mcp.enabled'), false);
+  assert.equal(store.get('window.miniMode'), false);
+  assert.equal(store.get('layout'), null);
 });

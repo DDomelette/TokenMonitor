@@ -420,3 +420,14 @@ test('readStoreProjection never reads an encryption key', () => {
     (error) => error && error.code === 'STORE_PROJECTION_KEY_FORBIDDEN'
   );
 });
+
+test('empty active and archive roots cannot erase a previously recorded day', async (t) => {
+  const { base, sessions, archived } = makeTempRoots();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const seed = { usageDaily: { 'codex:2026-08-09': { total: 555 } } };
+  const store = makeCloneStore(seed);
+  await assert.rejects(rebuildCodexUsage({ store, activeRoot: sessions, archiveRoot: archived, nowMs: NOW_MS }),
+    { code: 'LOCAL_LOG_SOURCE_INCOMPLETE' });
+  assert.equal(store.writes, 0);
+  assert.deepEqual(store.backing, seed);
+});

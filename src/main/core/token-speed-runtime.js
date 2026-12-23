@@ -1,3 +1,4 @@
+const { snapshotReader } = require('./log-state');
 const { localDayStr } = require('./beijing-calendar');
 const { effectiveDshDayTotal } = require('./dsh-usage-merge');
 const { normalizeTokenSpeedSettings } = require('./token-speed-settings');
@@ -48,6 +49,7 @@ function createTokenSpeedRuntime(options = {}) {
   let persistTimer = null;
   let settings = normalizeTokenSpeedSettings(store.get('data.tokenSpeed'));
   const initializingProviders = new Set();
+  let kimiGapStart = null;
 
   function getSnapshot() {
     if (!enabled) {
@@ -70,10 +72,10 @@ function createTokenSpeedRuntime(options = {}) {
     broadcast('token-speed:changed', getSnapshot());
   }
 
-  function poll(providerId, channel) {
+  function poll(providerId, channel, options) {
     if (!scheduler || typeof scheduler.poll !== 'function') return;
     try {
-      const result = scheduler.poll(providerId, channel);
+      const result = scheduler.poll(providerId, channel, options);
       if (result && typeof result.catch === 'function') result.catch(() => {});
     } catch (_) {}
   }
@@ -82,7 +84,7 @@ function createTokenSpeedRuntime(options = {}) {
     registry,
     store,
     onProviderChanged(providerId) {
-      if (enabled) poll(providerId, 'localLog');
+      if (enabled) poll(providerId, 'localLog', { fromWatcher: true });
     },
     onStatus(providerId, status) {
       if (!PROVIDER_IDS.includes(providerId)) return;
@@ -117,17 +119,27 @@ function createTokenSpeedRuntime(options = {}) {
   function enable() {
     enabled = true;
     const at = now();
-    const hydrated = tracker.hydrate(store.get(STORAGE_KEY), at);
+    const initial = snapshotReader(store);
+    const saved = initial.get(STORAGE_KEY);
+    const hydrated = tracker.hydrate(saved, at);
     initializingProviders.clear();
     // 老版本已有速度历史,但从未包含当前客户端目录;升级后的首轮补扫同样只建基线。
-    if (store.get(KIMI_DESKTOP_BASELINE_KEY) !== true) initializingProviders.add('kimi');
+    if (initial.get(KIMI_DESKTOP_BASELINE_KEY) !== true) initializingProviders.add('kimi');
     if (!hydrated) {
       tracker.clear();
-      store.delete(STORAGE_KEY);
+      if (saved !== undefined) store.delete(STORAGE_KEY);
       PROVIDER_IDS.forEach((providerId) => initializingProviders.add(providerId));
     }
     PROVIDER_IDS.forEach((providerId) => {
-      const observation = readObservation(store, providerId, at);
+      const observation = readObservation(initial, providerId, at);
+      if (providerId === 'kimi') {
+        const prior = hydrated && saved.states?.kimi;
+        // 仅在上次发生断采且日累计与基线一致时恢复。首次迁移或账本已重建时只建基线。
+        kimiGapStart = prior?.sourceStatus === 'unavailable' && !initializingProviders.has(providerId)
+          && prior.rawDay === observation.dayKey && prior.rawTotal === observation.totalTokens
+          ? prior.points?.findLast(point => point.valid)?.time ?? null
+          : null;
+      }
       if (hydrated) tracker.observe(observation);
       else tracker.rebaseline(observation);
     });
@@ -154,9 +166,10 @@ function createTokenSpeedRuntime(options = {}) {
 
   function applySettings() {
     // 迷你模式也需要速度数据:窗口迷你化期间强制启用采样
-    const shouldEnable = store.get('components.tokenSpeed') === true
-      || store.get('window.miniMode') === true;
-    settings = normalizeTokenSpeedSettings(store.get('data.tokenSpeed'));
+    const current = snapshotReader(store);
+    const shouldEnable = current.get('components.tokenSpeed') === true
+      || current.get('window.miniMode') === true;
+    settings = normalizeTokenSpeedSettings(current.get('data.tokenSpeed'));
     if (shouldEnable && !enabled) {
       enable();
     } else if (!shouldEnable && enabled) {
@@ -178,7 +191,17 @@ function createTokenSpeedRuntime(options = {}) {
   function observeProvider(providerId, observedAt = now(), detail = {}) {
     if (!enabled || !PROVIDER_IDS.includes(providerId)) return false;
     const observation = readObservation(store, providerId, observedAt);
-    if (initializingProviders.has(providerId)) {
+    if (providerId === 'kimi' && detail.liveByDay) {
+      if (kimiGapStart !== null && detail.priorUsage?.length) {
+        tracker.restoreGap('kimi', kimiGapStart, detail.priorUsage);
+      }
+      if (detail.scanComplete) kimiGapStart = null;
+      // 历史总量更新基线，实时速度只累计边界之后补齐的记录。
+      tracker.observe({ ...observation, liveTokens: detail.liveByDay[observation.dayKey] || 0 });
+      if (detail.scanComplete && initializingProviders.delete(providerId)) {
+        store.set(KIMI_DESKTOP_BASELINE_KEY, true);
+      }
+    } else if (initializingProviders.has(providerId)) {
       // 首次补扫可能跨多个 4MB 批次;完成前只更新基线,避免历史用量形成速度峰值。
       tracker.rebaseline(observation);
       if (detail.channel !== 'localLog' || detail.scanComplete !== false) {
@@ -209,6 +232,7 @@ function createTokenSpeedRuntime(options = {}) {
 
   function rebaselineAll(at = now()) {
     if (!enabled) return false;
+    kimiGapStart = null;
     initializingProviders.clear();
     PROVIDER_IDS.forEach((providerId) => {
       tracker.rebaseline(readObservation(store, providerId, at));

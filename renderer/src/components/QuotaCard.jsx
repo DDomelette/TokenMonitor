@@ -23,6 +23,7 @@ function kimiPlanLabel(planName) {
 }
 
 function formatFetchedAt(fetchedAt) {
+  if (!fetchedAt) return '上次';
   const d = new Date(Number(fetchedAt));
   if (!Number.isFinite(d.getTime())) return '上次';
   const time = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
@@ -35,8 +36,31 @@ function formatFetchedAt(fetchedAt) {
   return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + time;
 }
 
+function LocalLogStatus({ provider }) {
+  const status = provider?.localLogStatus;
+  if (!status) return null;
+  const labels = {
+    'catching-up': '正在补录本地用量',
+    unavailable: '部分日志目录暂不可用',
+    missing: '未发现本地用量日志',
+    error: '本地日志读取失败',
+    ready: status.lastRecordAt ? '最近用量' : '本地日志暂无新增用量'
+  };
+  return (
+    <div
+      className="quota-card-cycle"
+      title={status.deferredFiles ? '已保留 ' + status.deferredFiles + ' 个迁移后变短的旧会话，其他会话正常采集' : undefined}
+    >
+      {labels[status.state]}
+      {status.lastRecordAt ? ' · ' + formatFetchedAt(status.lastRecordAt) : ''}
+    </div>
+  );
+}
+
 export default function QuotaCard({ provider, quotaState, authStatus, quotaFetchedAt, onRetry }) {
   const expired = authStatus === 'expired';
+  const cached = expired || authStatus === 'missing' || provider?.quotaCached;
+  const cacheHint = expired ? '凭证已过期,显示' : authStatus === 'missing' ? '未登录，显示' : '额度未更新，显示';
   const isKimi = !!(provider && provider.id === 'kimi');
 
   if (expired && !quotaState) {
@@ -45,6 +69,7 @@ export default function QuotaCard({ provider, quotaState, authStatus, quotaFetch
         <div className="quota-card-head">
           <span className="quota-card-plan">{provider ? provider.displayName : ''} 登录已过期</span>
         </div>
+        <LocalLogStatus provider={provider} />
         <button className="quota-reauth-btn" onClick={onRetry}>立即重试</button>
         <div className="quota-reauth-hint">{
           isKimi
@@ -60,6 +85,7 @@ export default function QuotaCard({ provider, quotaState, authStatus, quotaFetch
       <div className="quota-card quota-empty">
         <div className="quota-card-head"><span className="quota-card-plan">{provider ? provider.displayName : ''}</span></div>
         <div className="quota-empty-text">暂无额度数据</div>
+        <LocalLogStatus provider={provider} />
       </div>
     );
   }
@@ -71,10 +97,10 @@ export default function QuotaCard({ provider, quotaState, authStatus, quotaFetch
     : null;
   const kimiPlan = isKimi ? kimiPlanLabel(quotaState.planName) : null;
   return (
-    <div className="quota-card">
-      {expired ? (
+    <div className={windows.length >= 3 ? 'quota-card quota-card--compact' : 'quota-card'}>
+      {cached ? (
         <div className="quota-stale-banner">
-          <span className="quota-stale-text">凭证已过期,显示 {formatFetchedAt(quotaFetchedAt)} 的数据</span>
+          <span className="quota-stale-text">{cacheHint} {formatFetchedAt(quotaFetchedAt)} 的数据</span>
           <button className="quota-stale-retry" onClick={onRetry}>重试</button>
         </div>
       ) : null}
@@ -86,6 +112,7 @@ export default function QuotaCard({ provider, quotaState, authStatus, quotaFetch
       {windows.map((w) => (
         <WindowBar key={(w.name || '') + w.kind} kind={w.kind} name={w.name} used={w.used} limit={w.limit} remaining={w.remaining} resetsAt={w.resetsAt} />
       ))}
+      <LocalLogStatus provider={provider} />
       {quotaState.billingMode === 'subscription' && quotaState.billingCycleEnd ? (
         <div className="quota-card-cycle">订阅续费日:{quotaState.billingCycleEnd}</div>
       ) : null}

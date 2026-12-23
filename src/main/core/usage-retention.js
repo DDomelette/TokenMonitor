@@ -57,45 +57,57 @@ function filterUsageDaily(usageDaily, historyDays, nowMs) {
   return filtered;
 }
 
-function pruneUsageDaily(store, nowMs) {
-  if (!store || typeof store.get !== 'function' || typeof store.set !== 'function') {
-    throw new TypeError('pruneUsageDaily requires a store with get/set methods');
+const { commitLogState, snapshotReader } = require('./log-state');
+const { COVERAGE_KEY } = require('./dsh-coverage');
+const LOCAL_DAILY = ['usageDaily', 'usageDailyCost'];
+const PUSH_DAILY = ['usageDailyPush', 'usageDailyCostPush'];
+
+// 同一个北京日边界，同一次提交。清掉部分月份的数据后，旧同步标记不能继续声称覆盖整月。
+function pruneKeys(target, keys, nowMs, requestedDays) {
+  const store = snapshotReader(target);
+  const days = normalizeHistoryDays(requestedDays ?? store.get('data.historyDays'));
+  if (!days) return {};
+  const changes = {};
+  if (requestedDays !== undefined) changes['data.historyDays'] = days;
+  const removed = {};
+  for (const key of keys) {
+    const current = store.get(key) || {};
+    const kept = filterUsageDaily(current, days, nowMs);
+    removed[key] = Object.keys(current).length - Object.keys(kept).length;
+    if (!removed[key]) continue;
+    changes[key] = kept;
+    if (!LOCAL_DAILY.includes(key)) continue;
+    const months = new Set(Object.keys(current)
+      .filter(id => id.startsWith('deepseek:') && !Object.hasOwn(kept, id))
+      .map(id => id.slice(9, 16)));
+    if (!months.size) continue;
+    const cost = key === 'usageDailyCost';
+    const coverageKey = cost ? 'providers.deepseek.syncedCostCoverage' : 'providers.deepseek.syncedCoverage';
+    const coverage = { ...store.get(coverageKey) };
+    for (const month of months) coverage[month] = retentionStartDay(days, nowMs);
+    changes[coverageKey] = coverage;
+    const fetchedKey = cost ? 'providers.deepseek.fetchedCostMonths' : 'providers.deepseek.fetchedMonths';
+    const done = store.get(fetchedKey);
+    if (Array.isArray(done)) changes[fetchedKey] = done.filter(month => !months.has(month));
   }
-
-  const historyDays = normalizeHistoryDays(store.get('data.historyDays'));
-  if (!historyDays) return 0;
-
-  const current = store.get('usageDaily') || {};
-  const filtered = filterUsageDaily(current, historyDays, nowMs);
-  const removed = Math.max(0, Object.keys(current).length - Object.keys(filtered).length);
-  const currentCost = store.get('usageDailyCost') || {};
-  const filteredCost = filterUsageDaily(currentCost, historyDays, nowMs);
-  const removedCost = Math.max(0, Object.keys(currentCost).length - Object.keys(filteredCost).length);
-  if (removed > 0) store.set('usageDaily', filtered);
-  if (removedCost > 0) store.set('usageDailyCost', filteredCost);
+  if (Object.keys(changes).length) {
+    if (store.commit) store.commit(changes);
+    else commitLogState(target, changes);
+  }
   return removed;
 }
 
-const PUSH_USAGE_KEY = 'usageDailyPush';
-const PUSH_COST_KEY = 'usageDailyCostPush';
+function pruneUsageHistory(store, nowMs = Date.now(), requestedDays) {
+  return pruneKeys(store, [...LOCAL_DAILY, ...PUSH_DAILY, COVERAGE_KEY], nowMs, requestedDays);
+}
 
-function pruneDshPushUsage(store, nowMs) {
-  if (!store || typeof store.get !== 'function' || typeof store.set !== 'function') {
-    throw new TypeError('pruneDshPushUsage requires a store with get/set methods');
-  }
+function pruneUsageDaily(store, nowMs = Date.now()) {
+  return pruneKeys(store, LOCAL_DAILY, nowMs).usageDaily || 0;
+}
 
-  const historyDays = normalizeHistoryDays(store.get('data.historyDays'));
-  if (!historyDays) return 0;
-
-  let removed = 0;
-  [PUSH_USAGE_KEY, PUSH_COST_KEY].forEach((key) => {
-    const current = store.get(key) || {};
-    const filtered = filterUsageDaily(current, historyDays, nowMs);
-    const n = Math.max(0, Object.keys(current).length - Object.keys(filtered).length);
-    if (n > 0) store.set(key, filtered);
-    removed += n;
-  });
-  return removed;
+function pruneDshPushUsage(store, nowMs = Date.now()) {
+  const removed = pruneKeys(store, PUSH_DAILY, nowMs);
+  return (removed.usageDailyPush || 0) + (removed.usageDailyCostPush || 0);
 }
 
 module.exports = {
@@ -103,6 +115,7 @@ module.exports = {
   isRetainedDay,
   localDayString,
   normalizeHistoryDays,
+  pruneUsageHistory,
   pruneUsageDaily,
   pruneDshPushUsage,
   retentionStartDay

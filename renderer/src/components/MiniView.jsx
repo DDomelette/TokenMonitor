@@ -26,11 +26,13 @@ const ANIM_MS = 620;
 // 金额圆环:100% = ¥100,环内数字为金额(纯数字,空间只容得下 4-5 个字符)
 const RING_FULL_YUAN = 100;
 function amountFrac(amount) {
+  if (amount == null || amount === '') return null;
   const n = Number(amount);
   if (!Number.isFinite(n) || n < 0) return null;
   return Math.min(1, n / RING_FULL_YUAN);
 }
 function amountLabel(amount) {
+  if (amount == null || amount === '') return '--';
   const n = Number(amount);
   if (!Number.isFinite(n) || n < 0) return '--';
   return String(n >= 100 ? Math.round(n) : Number(n.toFixed(1)));
@@ -79,7 +81,8 @@ export default function MiniView() {
   const providers = useProviders();
   const dashboard = useDashboard('deepseek');
   const dshQuery = useDashboardResult('dsh');
-  const speed = useTokenSpeed();
+  const speedQuery = useTokenSpeed();
+  const speed = speedQuery.value;
   const [dock, setDock] = useState(null);
   const lastClickAt = useRef(0);
   // 行顺序:跟随设置 window.miniRowOrder(设置窗口可上下移动调整)
@@ -184,7 +187,7 @@ export default function MiniView() {
     if (p && p.id) byId[p.id] = p;
   });
   const balance = dashboard && dashboard.balance;
-  const balanceTotal = balance && Number(balance.total);
+  const balanceTotal = balance?.total;
   const dshTodayCost = dshQuery.value && dshQuery.value.stats && dshQuery.value.stats.cost
     ? dshQuery.value.stats.cost.todayCost
     : null;
@@ -221,7 +224,9 @@ export default function MiniView() {
     <div className="mini-view">
       <img className="shen-deco mini-shen" src={SHEN.lying} alt="" aria-hidden="true" />
       <div className="mini-titlebar">
-        <span className="mini-titlebar-text">Token Monitor</span>
+        {speedQuery.error
+          ? <button className="query-retry" onClick={speedQuery.retry}>重试速度读取</button>
+          : <span className="mini-titlebar-text">Token Monitor</span>}
         <div className="mini-titlebar-actions">
           <button className="mini-title-btn" title="放大至完整窗口" aria-label="放大至完整窗口" onClick={toggleMini}>
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 3 21 3 21 9" /><polyline points="9 21 3 21 3 15" /><line x1="21" y1="3" x2="14" y2="10" /><line x1="3" y1="21" x2="10" y2="14" /></svg>

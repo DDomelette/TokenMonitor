@@ -501,7 +501,10 @@ async function readLocalLog(ctx, opts) {
     usageDaily = mergeDailyUsage(usageDaily, daily);
   }
   if (store && mode === 'uuid') {
-    commitUuidScanState(store, usageDaily, batch.cursors || {});
+    const nextCursors = batch.cursors || {};
+    if (records.length || JSON.stringify(nextCursors) !== JSON.stringify(store.get(CURSOR_KEY) || {})) {
+      commitUuidScanState(store, usageDaily, nextCursors);
+    }
   } else if (records.length && store) {
     store.set('usageDaily', usageDaily);
   }

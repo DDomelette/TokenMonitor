@@ -25,7 +25,7 @@
 ### 图表
 
 - **费用增长趋势**：每日费用柱状＋累计曲线。
-- **Token 消耗趋势**：输出／缓存命中／缓存未命中堆叠。
+- **Token 消耗趋势**展示每日用量与所选周期的累计用量。
 - **DeepSeek 每日 Token 消耗**：按模型（pro／flash 等）堆叠的每日柱状图。
 - **每日 Token 消耗**：DeepSeek、Kimi、Codex 三平台同图堆叠，与热力图同源。
 - **Token 活动热力图**：GitHub 风格年度热力图，可按平台／每日／每周／累计切换，悬浮显示当日明细；支持 Harness 独立视图、当前视图总消耗与自适应可见月份。
@@ -35,7 +35,7 @@
 - 在设置 → 组件中开启“Token 消耗速度（会增加内存占用）”。
 - 支持展示全部、DeepSeek、Codex、Kimi、DeepSeek Harness，以及 10 秒到 5 小时的八种滚动窗口。
 - 曲线显示标准化后的 Token／分钟，悬停可查看本周期增量。
-- 模块只在开启后开始计数；关闭会停止额外监听并清除最近 6 小时速度历史。
+- 速度卡或迷你窗启用时会额外监听本机日志。两者都关闭后停止额外监听并清除最近 6 小时速度历史。
 
 ### 窗口与交互
 
@@ -57,8 +57,12 @@
 | --- | --- |
 | DeepSeek | API Key 查询余额；内置代理会话（首次需登录 DeepSeek 平台）获取用量明细 |
 | Codex | 只读复用本机 Codex CLI 凭证查询额度；扫描活动与归档 rollout 日志统计用量 |
-| Kimi | 网页会话读取 5 小时、本周与月度额度（CLI 凭证兜底）；只读扫描本机及运行中 WSL 的 Kimi CLI 会话日志 |
+| Kimi | 网页会话读取 5 小时、本周与月度额度（CLI 凭证兜底）；只读扫描本机 CLI、桌面客户端以及运行中 WSL 的会话日志，自动跟随桌面端 `shareDir` 的迁移 |
 | DeepSeek Harness | 本地遥测文件（`~/.dsh/telemetry/usage-YYYY-MM-DD.jsonl`），或经本机 HTTP 接口接收 Bearer 鉴权推送；支持自动／仅文件／仅推送模式 |
+
+历史同步按北京时间计算保留范围。DeepSeek 的 Token 和费用分别补录，某个月份失败时保留已有数据。设置页会显示失败月份，可再次同步。
+
+Harness 的文件与推送切换时，程序按来源目录、日期和事件指纹核对重复记录。升级前只有日合计的历史缺少逐条依据，程序会保留原值。Harness 可在热力图中单独查看，跨平台总量包含 DeepSeek、Codex 和 Kimi。
 
 用量聚合与历史数据均在本地处理，仅向对应平台官方接口发起查询；DSH 推送接收默认监听 `127.0.0.1`。
 
@@ -74,7 +78,9 @@ npm start                # 自动构建 renderer 并启动 Electron
 
 `npm start` 会先执行 renderer 的生产构建。构建失败时 Electron 不会启动；如果绕过 npm 脚本直接启动 Electron，主进程也会在创建窗口前检查构建产物并明确退出。
 
-首次启动会弹出登录窗口,输入 DeepSeek API Key(`sk-` 开头,在 [DeepSeek 开发者平台](https://platform.deepseek.com/api_keys) 创建),随后按提示完成平台登录即可。
+首次启动直接进入主窗口。可在设置中配置 [DeepSeek API Key](https://platform.deepseek.com/api_keys) 查询余额，登录 DeepSeek 平台获取用量明细。两项可单独使用。
+
+Kimi 桌面端的每日 Token 和速度来自本地会话日志。网页登录用于查询订阅额度。更换数据盘后，监控会读取桌面客户端的目录配置，分批补读日志，保留已读位置。详见 [Kimi 本地日志排障](docs/diagnostics/kimi-local-log.md)。
 
 ### 常用命令
 

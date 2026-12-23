@@ -15,6 +15,11 @@ function sanitizeSettings(storeData) {
   // 用量/费用聚合属于大数据键:渲染层经专用 IPC(get:heatmap / get:dashboard)获取,
   // 不进 settings 载荷(避免每 60s 整库深拷贝广播放大载荷体积)。
   // 先排除大数据,再深拷贝;不遍历即将丢弃的历史记录。
+  delete selected.dshCoverage;
+  delete selected.localLogCursors;
+  delete selected.localLogMigrations;
+  delete selected.tokenSpeedRuntime;
+  delete selected.tokenSpeedMigrations;
   delete selected.usageDaily;
   delete selected.usageDailyCost;
   delete selected.usageDailyPush;

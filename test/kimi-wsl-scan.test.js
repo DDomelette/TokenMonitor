@@ -87,8 +87,8 @@ test('manual full rescan rolls back old usage and cursors when WSL is stopped', 
   const before = structuredClone(store.data);
   const touched = forbidRemoteIo(t);
   await assert.rejects(rescanLocalLogs({
-    providerId: 'kimi', readStore: store.get, writeStore: store.set,
-    readLocalLog: () => readLocalLog({ store }, { retainAll: true, execFileImpl: execResult([]) })
+    providerId: 'kimi', store,
+    readLocalLog: (shadow) => readLocalLog({ store: shadow }, { retainAll: true, execFileImpl: execResult([]) })
   }), (error) => {
     assert.equal(error.code, 'WSL_LOG_ROOT_UNAVAILABLE');
     assert.deepEqual(error.wslDistros, ['Ubuntu-24.04']);
@@ -194,8 +194,8 @@ test('manual full rescan treats a missing WSL log root as unavailable while the 
     return originalAccess(target, ...args);
   });
   await assert.rejects(rescanLocalLogs({
-    providerId: 'kimi', readStore: store.get, writeStore: store.set,
-    readLocalLog: () => readLocalLog({ store }, { retainAll: true, execFileImpl: execResult(['Ubuntu-24.04']) })
+    providerId: 'kimi', store,
+    readLocalLog: (shadow) => readLocalLog({ store: shadow }, { retainAll: true, execFileImpl: execResult(['Ubuntu-24.04']) })
   }), (error) => {
     assert.equal(error.code, 'WSL_LOG_ROOT_UNAVAILABLE');
     assert.deepEqual(error.wslDistros, ['Ubuntu-24.04']);

@@ -21,7 +21,7 @@ test('bootstrap no longer installs the rounded shape observer', () => {
 
 test('React entry no longer imports the window-shape override and styles drop the radius token', () => {
   const main = fs.readFileSync(path.join(root, 'renderer/src/main.jsx'), 'utf8');
-  const styles = fs.readFileSync(path.join(root, 'renderer/src/styles.css'), 'utf8');
+  const styles = require('./helpers/renderer-source.cjs').styles();
 
   assert.doesNotMatch(main, /window-shape\.css/);
   assert.doesNotMatch(styles, /--radius-window/);

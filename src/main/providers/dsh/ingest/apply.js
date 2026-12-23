@@ -1,3 +1,4 @@
+const { snapshotReader } = require('../../../core/log-state');
 // ingest 业务入口。所有写操作(分类/记账/注册表/source 状态)在同一 commitExclusive 内完成。
 const { IngestError, normalizeBatchEnvelope, mapBatchRows, computeBodyHash } = require('./validate');
 const { commitDshPushRecords } = require('../push-store');
@@ -9,17 +10,6 @@ const SOURCES_KEY = 'ingest.dsh.sources';
 
 function readStore(store, key) {
   return (store && typeof store.get === 'function') ? store.get(key) : undefined;
-}
-
-function setNested(target, key, value) {
-  const parts = key.split('.');
-  let current = target;
-  while (parts.length > 1) {
-    const part = parts.shift();
-    if (!current[part] || typeof current[part] !== 'object') current[part] = {};
-    current = current[part];
-  }
-  current[parts[0]] = value;
 }
 
 function normalizeSources(value) {
@@ -51,26 +41,26 @@ function createIngestApply(options = {}) {
   const onAccepted = options.onAccepted || (() => {});
   const onRejected = options.onRejected || (() => {});
 
-  function commitSources(nextSources) {
-    if (!store) return;
-    if (typeof store.store === 'object') {
-      const copy = JSON.parse(JSON.stringify(store.store));
-      setNested(copy, SOURCES_KEY, nextSources);
-      store.store = copy;
-    } else {
-      store.set(SOURCES_KEY, nextSources);
-    }
+  function commitSingle(view, key, value) {
+    if (view.commit) view.commit({ [key]: value });
+    else view.set(key, value);
   }
 
   return {
     async handle(body) {
       const nowMs = now();
       const env = normalizeBatchEnvelope(body);
-      const sources = normalizeSources(readStore(store, SOURCES_KEY));
-      const nextSources = markSourceActive(sources, env.sourceId, env.rootId, nowMs, !env.heartbeat);
+      // 在同一写队列内读取最新来源表，避免排队期间其他客户端的心跳被覆盖。
+      const nextSources = view => markSourceActive(
+        normalizeSources(readStore(view, SOURCES_KEY)),
+        env.sourceId, env.rootId, nowMs, !env.heartbeat
+      );
 
       if (env.heartbeat) {
-        await commitExclusive(() => commitSources(nextSources));
+        await commitExclusive(() => {
+          const view = snapshotReader(store);
+          commitSingle(view, SOURCES_KEY, nextSources(view));
+        });
         return { ok: true, heartbeat: true };
       }
 
@@ -78,14 +68,15 @@ function createIngestApply(options = {}) {
       const records = mapBatchRows(env.rows, diagnostics, nowMs);
       const bodyHash = computeBodyHash(env.rows);
 
-      const outcome = await commitExclusive(async () => {
-        const registry = normalizeSources(readStore(store, REGISTRY_KEY));
+      const outcome = await commitExclusive(() => {
+        const view = snapshotReader(store);
+        const registry = normalizeSources(readStore(view, REGISTRY_KEY));
         const classified = classifyBatch(registry, {
           sourceId: env.sourceId,
           batchId: env.batchId,
           rowCount: records.length,
           bodyHash
-        }, nowMs, readBatchTtlMs(store));
+        }, nowMs, readBatchTtlMs(view));
 
         if (classified.status === 'conflict') {
           onRejected({ sourceId: env.sourceId, code: 'batch-conflict' });
@@ -96,18 +87,16 @@ function createIngestApply(options = {}) {
           throw new IngestError(503, 'registry-full', 'batch registry capacity exhausted');
         }
         if (classified.status === 'duplicate') {
-          commitSources(markSourceActive(
-            normalizeSources(readStore(store, SOURCES_KEY)),
-            env.sourceId, env.rootId, nowMs, true
-          ));
+          commitSingle(view, SOURCES_KEY, nextSources(view));
           return { accepted: 0, duplicates: records.length, changed: false };
         }
-        commitDshPushRecords(store, records, {
+        commitDshPushRecords(view, records, {
           diagnostics,
           nowMs,
+          rootId: env.rootId,
           extraWrites: {
             [REGISTRY_KEY]: classified.registry,
-            [SOURCES_KEY]: nextSources
+            [SOURCES_KEY]: nextSources(view)
           }
         });
         return { accepted: records.length, duplicates: 0, changed: true };
@@ -125,15 +114,10 @@ function createIngestApply(options = {}) {
 
     pruneStoredRegistry() {
       if (!store) return;
-      const registry = normalizeSources(readStore(store, REGISTRY_KEY));
-      const { registry: pruned } = pruneRegistry(registry, now(), readBatchTtlMs(store));
-      if (typeof store.store === 'object') {
-        const copy = JSON.parse(JSON.stringify(store.store));
-        setNested(copy, REGISTRY_KEY, pruned);
-        store.store = copy;
-      } else {
-        store.set(REGISTRY_KEY, pruned);
-      }
+      const view = snapshotReader(store);
+      const registry = normalizeSources(readStore(view, REGISTRY_KEY));
+      const result = pruneRegistry(registry, now(), readBatchTtlMs(view));
+      if (result.pruned) commitSingle(view, REGISTRY_KEY, result.registry);
     }
   };
 }

@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const defsSource = fs.readFileSync(path.resolve(__dirname, '../src/renderer/js/settings-definitions.js'), 'utf8');
-const jsSource = fs.readFileSync(path.resolve(__dirname, '../src/renderer/js/settings-window.js'), 'utf8');
+const jsSource = fs.readFileSync(path.resolve(__dirname, '../src/renderer/js/settings-window.js'), 'utf8') +
+  fs.readFileSync(path.resolve(__dirname, '../src/renderer/js/settings-history.js'), 'utf8');
 
 test('设置页声明历史数据区块并渲染同步控件', () => {
   assert.match(defsSource, /group:\s*'历史数据'/);

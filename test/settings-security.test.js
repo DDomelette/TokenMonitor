@@ -11,6 +11,7 @@ const mainJs = fs.readFileSync(path.join(root, 'src/main/index.js'), 'utf8');
 test('sanitizeSettings never serializes excluded usage or ingest ledgers', () => {
   const large = { toJSON() { throw new Error('excluded history was traversed'); } };
   const raw = {
+    localLogCursors: large, localLogMigrations: large, tokenSpeedRuntime: large, tokenSpeedMigrations: large,
     usageDaily: large, usageDailyCost: large, usageDailyPush: large, usageDailyCostPush: large,
     ingest: { dsh: { batchRegistry: large, sources: large, diagnostics: large, enabled: true, token: 'secret' } },
     window: { darkMode: 'dark' }
@@ -108,11 +109,13 @@ test('sanitizeSettings strips usageDaily and usageDailyCost from renderer-bound 
       'kimi:2026-08-14': { input: 0, cached: 0, output: 5, total: 5 }
     },
     usageDailyCost: { 'dsh:2026-08-14': 0.001 },
+    dshCoverage: { 'dsh:2026-08-14': { local: { root: { fingerprint: 1 } } } },
     window: { opacity: 92 }
   };
   const clean = sanitizeSettings(raw);
   // 用量/费用聚合属于大数据键,走专用 IPC(get:heatmap/get:dashboard),不进 settings 载荷。
   assert.equal(clean.usageDaily, undefined);
+  assert.equal(clean.dshCoverage, undefined);
   assert.equal(clean.usageDailyCost, undefined);
   // 其余设置不受影响,原对象不被修改
   assert.equal(clean.window.opacity, 92);
