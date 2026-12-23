@@ -315,14 +315,14 @@ test('a partially copied desktop log cannot replay the prefix or discard the ret
 
 test('short migrated archives never block another desktop session or replay copied history', async t => {
   const { root, desktopRoot } = defaultRootsFixture(t);
-  const now = Date.now();
+  const now = Date.UTC(2026, 7, 9, 4);
   const store = createStore();
   const oldArchive = path.join(desktopRoot, 'archive');
   writeUsage(oldArchive, now - 5000, 10, 1, 1);
   const line = fs.readFileSync(path.join(oldArchive, 'wire.jsonl'), 'utf8');
   fs.appendFileSync(path.join(oldArchive, 'wire.jsonl'), line.repeat(4));
   writeUsage(path.join(desktopRoot, 'live'), now - 3000, 20, 0, 0);
-  await readLocalLog({ store });
+  await readLocalLog({ store }, { nowMs: now });
   setShare(desktopConfig(desktopRoot), path.join(root, 'new-share'));
   const active = DESKTOP_ROOT();
   fs.cpSync(desktopRoot, active, { recursive: true });
@@ -338,11 +338,12 @@ test('short migrated archives never block another desktop session or replay copi
   const day = 'kimi:' + localDayStr(now);
   assert.equal(store.get('usageDaily')[day].total, 122);
   const restarted = { store: createStore(structuredClone(store.data)), localLogBoundaries: new Map() };
-  assert.equal((await readLocalLog(restarted)).records.length, 0);
+  const poll = () => readLocalLog(restarted, { nowMs: now + 200 });
+  assert.equal((await poll()).records.length, 0);
   fs.appendFileSync(archive, line + growth);
-  const resumed = await readLocalLog(restarted);
+  const resumed = await poll();
   assert.equal(resumed.records.length, 1);
   assert.equal(restarted.store.get('usageDaily')[day].total, 164);
-  assert.equal((await readLocalLog(restarted)).records.length, 0);
+  assert.equal((await poll()).records.length, 0);
   assert.equal(restarted.store.get('usageDaily')[day].total, 164);
 });

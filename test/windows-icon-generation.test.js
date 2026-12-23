@@ -142,5 +142,5 @@ test('CI performs a real unsigned Windows package build', () => {
   assert.match(workflow, /windows-package:/);
   assert.match(workflow, /runs-on: windows-latest/);
   assert.match(workflow, /windows-package:[\s\S]*CSC_IDENTITY_AUTO_DISCOVERY: false/);
-  assert.match(workflow, /windows-package:[\s\S]*run: npm run build:win/);
+  assert.match(workflow, /windows-package:[\s\S]*run: npm run build:win -- --publish never\s*$/m);
 });

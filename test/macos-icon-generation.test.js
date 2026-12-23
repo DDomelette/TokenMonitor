@@ -89,5 +89,5 @@ test('CI performs a clean macOS package build instead of only checking a path st
   assert.match(workflow, /mac-package:/);
   assert.match(workflow, /runs-on: macos-latest/);
   assert.match(workflow, /CSC_IDENTITY_AUTO_DISCOVERY: false/);
-  assert.match(workflow, /run: npm run build:mac/);
+  assert.match(workflow, /run: npm run build:mac -- --publish never\s*$/m);
 });

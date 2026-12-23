@@ -86,7 +86,7 @@ jobs:
         run: npm --prefix renderer ci
 
       - name: Build unsigned macOS package
-        run: npm run build:mac
+        run: npm run build:mac -- --publish never
 
   windows-package:
     runs-on: windows-latest
@@ -113,4 +113,4 @@ jobs:
         run: npm --prefix renderer ci
 
       - name: Build unsigned Windows package
-        run: npm run build:win
+        run: npm run build:win -- --publish never
