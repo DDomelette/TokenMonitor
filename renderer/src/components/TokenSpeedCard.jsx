@@ -58,13 +58,19 @@ const COMPACT_INTERVAL_LABELS = { 10: '10s', 20: '20s', 30: '30s', 60: '1m', 180
 
 export default function TokenSpeedCard() {
   const chartRef = useRef(null);
-  const snapshot = useTokenSpeed();
+  const query = useTokenSpeed();
+  const snapshot = query.value;
+  const [failedSave, setFailedSave] = React.useState(null);
+  const saveVersion = useRef(0);
   const theme = useSemanticChartTheme();
   const providerFilter = snapshot && snapshot.providerFilter || 'all';
   const intervalSeconds = snapshot && snapshot.intervalSeconds || 30;
   const providerIds = visibleProviderIds(providerFilter);
+  const waitingForSamples = snapshot && !query.error && !failedSave && !providerIds.some(id =>
+    snapshot.series?.[id]?.some(point => Number.isFinite(point.tokensPerMinute))
+  );
 
-  useECharts(chartRef, () => buildTokenSpeedOption(snapshot || {
+  const engine = useECharts(chartRef, () => buildTokenSpeedOption(snapshot || {
     providerFilter,
     series: {}
   }, {
@@ -73,12 +79,22 @@ export default function TokenSpeedCard() {
     dom: chartRef.current
   }), [snapshot, theme]);
 
+  async function saveSelection(key, value) {
+    const version = ++saveVersion.current;
+    setFailedSave(null);
+    try {
+      await saveSetting(key, value);
+    } catch (_) {
+      if (version === saveVersion.current) setFailedSave({ key, value });
+    }
+  }
+
   function updateFilter(value) {
-    saveSetting('data.tokenSpeed.providerFilter', value).catch(() => {});
+    saveSelection('data.tokenSpeed.providerFilter', value);
   }
 
   function updateInterval(value) {
-    saveSetting('data.tokenSpeed.intervalSeconds', Number(value)).catch(() => {});
+    saveSelection('data.tokenSpeed.intervalSeconds', Number(value));
   }
 
   const controls = (
@@ -137,16 +153,23 @@ export default function TokenSpeedCard() {
 
   return (
     <section className="token-speed-card" aria-label="Token 消耗速度">
-      <img className="shen-deco shen-lying" src={SHEN.lying} alt="" aria-hidden="true" />
-      <div className="shen-deco shen-caption">主人今天用了好多 Token 呀…</div>
-      <UsageChartFrame
+      <UsageChartFrame engine={engine}
         title={<span className="token-speed-title"><SpeedIcon /><span>Token 消耗速度</span></span>}
         subtitle="实时速率 · 滑动时间窗"
         actions={controls}
         legend={legend}
-        loading={!snapshot}
+        loading={query.loading}
+        error={query.error || failedSave}
+        errorMessage={failedSave ? '速度设置未保存' : '速度数据读取失败'}
+        onRetry={failedSave ? () => saveSelection(failedSave.key, failedSave.value) : query.retry}
       >
         <div className="chart-container token-speed-chart" ref={chartRef} />
+        {waitingForSamples && !engine.error && !engine.loading && (
+          <>
+            <img className="shen-deco shen-lying" src={SHEN.lying} alt="" aria-hidden="true" />
+            <div className="shen-deco shen-caption">等待速度采样…</div>
+          </>
+        )}
       </UsageChartFrame>
     </section>
   );

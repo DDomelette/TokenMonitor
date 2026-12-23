@@ -100,3 +100,18 @@ test('pruneStoredRegistry uses the configured batchTtlDays', () => {
   apply.pruneStoredRegistry();
   assert.deepEqual(store.get(REGISTRY_KEY), {});
 });
+
+test('queued heartbeat and batch preserve both source leases', async () => {
+  const store = makeStore();
+  let tail = Promise.resolve();
+  const apply = createIngestApply({
+    store, now: () => TS,
+    commitExclusive(fn) { tail = tail.then(fn); return tail; }
+  });
+  await Promise.all([
+    apply.handle(envelope()),
+    apply.handle({ sourceId: 'src-2', rootId: ROOT, sentAt: TS, heartbeat: true })
+  ]);
+  assert.deepEqual(Object.keys(store.get(SOURCES_KEY)).sort(), ['src-1', 'src-2']);
+  assert.equal(store.get(SOURCES_KEY)['src-1'].ingestStartedAt, TS);
+});

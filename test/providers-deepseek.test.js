@@ -259,3 +259,32 @@ test('deepseek balance fetcher normalizes the balance payload', async () => {
     https.request = original;
   }
 });
+
+test('March 1 includes January 31 in both the fee card and chart, even after an incomplete monthly response', async (t) => {
+  const now = Date.parse('2026-03-01T04:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const { getLast30DaysCost } = await import('../renderer/src/fee-card-date.mjs');
+  const { mergeCostDaily, buildUsageCharts } = require('../src/main/core/usage-charts');
+  const stored = { 'deepseek:2026-01-31': 5, 'deepseek:2026-03-01': 7 };
+  const official = [{ date: '2026-02-01', total: 2 }, { date: '2026-03-01', total: 3 }];
+  const chart = buildUsageCharts({
+    days: 30, today: '2026-03-01', usageDailyCost: stored, deepseekStats: { costDaily: official }
+  });
+  assert.equal(getLast30DaysCost(mergeCostDaily(official, stored), now), 10);
+  assert.equal(chart.deepseekCost.total, 10);
+  const data = { 'providers.deepseek.sessionToken': 'test', 'data.historyDays': 7 };
+  const ctx = { store: { get: key => data[key], set: (key, value) => { data[key] = value; } } };
+  t.mock.method(UsageFetcher.prototype, 'fetchUsageWithFallback', async () => ({
+    year: 2026, month: 3, cost: { dailyData: [official[1]] }
+  }));
+  t.mock.method(UsageFetcher.prototype, 'fetchUsageAmount', async () => ({ dailyData: [] }));
+  t.mock.method(UsageFetcher.prototype, 'fetchUsageCost', async (_, month) => ({
+    dailyData: month === 2 ? [official[0]] : month === 1 ? [{ date: '2026-01-31', total: 5 }] : []
+  }));
+  for (const days of [7, 7, 90]) {
+    data['data.historyDays'] = days;
+    const usage = await deepseekAdapter.fetchUsage(ctx, { month: 3, year: 2026 });
+    assert.equal(getLast30DaysCost(usage.cost.dailyData, now), 10);
+    assert.equal(data.usageDailyCost['deepseek:2026-01-31'], days === 7 ? undefined : 5);
+  }
+});

@@ -2,6 +2,21 @@ const RESET_KEEP_KEYS = Object.freeze([
   'providers.deepseek.apiKey',
   'providers.deepseek.sessionToken',
   'providers.proxyUrl',
+  'providers.proxyUrlLastCustom',
+  'providers.kimi.webAccessToken',
+  'providers.kimi.webRefreshToken',
+  'providers.kimi.webAccessExpiresAt',
+  'providers.kimi.webLinked',
+  'providers.kimi.localLogRoot',
+  'providers.kimi.extraLogRoots',
+  'providers.codex.localLogRoot',
+  'providers.dsh.telemetryRoot',
+  'providers.dsh.collectionMode',
+  'data.historyDays',
+  'mcp.token',
+  'mcp.enabled',
+  'ingest.dsh.token',
+  'ingest.dsh.enabled',
   'usageDaily',
   // usageDaily is incrementally aggregated from local logs. Compatible cursors
   // and completed data-version migrations are part of the same durable state:
@@ -12,6 +27,7 @@ const RESET_KEEP_KEYS = Object.freeze([
   'usageDailyCost',
   'localLogCursors.dsh',
   // DSH ingest:push 账本、幂等注册表与 source 活跃状态属于账务持久单元。
+  'dshCoverage',
   'usageDailyPush',
   'usageDailyCostPush',
   'ingest.dsh.batchRegistry',
@@ -61,6 +77,19 @@ function resetSettingsStore(store, options) {
   if (!store || typeof store.get !== 'function'
       || typeof store.set !== 'function' || typeof store.clear !== 'function') {
     throw new TypeError('resetSettingsStore requires a store with get/set/clear methods');
+  }
+
+  // 正式存储只替换外观、布局和窗口偏好。连接信息、统计及采集设置保持原样。
+  const defaults = store.defaults;
+  const snapshot = defaults && store.store;
+  if (snapshot && typeof snapshot === 'object') {
+    const next = { ...snapshot };
+    for (const key of ['window', 'components', 'layout', 'componentOrder']) {
+      next[key] = structuredClone(defaults[key]);
+    }
+    store.store = next;
+    syncAutoLaunchAfterReset(store, options && options.app);
+    return RESET_KEEP_KEYS.filter(key => shouldRestore(key.split('.').reduce((value, part) => value?.[part], next)));
   }
 
   const kept = new Map();

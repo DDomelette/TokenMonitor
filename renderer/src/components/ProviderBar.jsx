@@ -19,13 +19,13 @@ export default function ProviderBar() {
     color: theme.providerColors[provider.id]
   })) : [];
 
-  useECharts(domRef, () => {
+  const engine = useECharts(domRef, () => {
     if (!data) return {};
     return buildStackedOption(domRef.current, data.dates, series);
   }, [data, today, theme]);
 
   return (
-    <UsageChartFrame
+    <UsageChartFrame engine={engine}
       title="全平台 Token 消耗"
       subtitle="按平台堆叠 · 每日"
       value={data ? formatToken(data.allTokens.total) : '—'}

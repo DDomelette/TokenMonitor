@@ -111,7 +111,7 @@ test('settings reset IPC delegates to the tested reset policy', () => {
   );
   assert.match(
     ipcSource,
-    /ipcMain\.on\('settings:reset', \(\) => \{\s*resetSettingsStore\(deps\.store\);/
+    /ipcMain\.on\('settings:reset', \(\) => \{\s*if \(deps\.miniMode\?\.isActive\(\)\) deps\.miniMode\.exit\(\);\s*resetSettingsStore\(deps\.store\);/
   );
 });
 function writeCodexUuidRecord(root, uuid) {

@@ -1,0 +1,109 @@
+/* ======== 仪表盘组件 ======== */
+.component-wrapper {
+  touch-action: none;
+}
+
+/* gridstack 内容是绝对定位(top/bottom 由 --gs-item-margin-* 撑开),
+   不能再设 height/min-height:100%,否则会覆盖 bottom、向下溢出 8px 顶掉纵向间距 */
+.component-surface {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 8px 10px;
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.component-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+  flex-shrink: 0;
+}
+
+/* 自然内容层不参与 flex 压缩，让浏览器完成换行与间距计算后再测高。 */
+.component-intrinsic-content {
+  flex: none;
+  width: 100%;
+  min-width: 0;
+}
+
+.component-intrinsic-content > .widget-query-wrap {
+  flex: none;
+}
+
+/* 图表只有绘图区弹性伸缩，标题、工具和图例留在自然高度 chrome 中。 */
+.component-flexible-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.fee-card-surface {
+  /* 渐变叠加在实色卡片底上,避免窗口半透明时透出底色、与其他卡片风格不一致 */
+  background: var(--fee-card-glow), var(--bg-card);
+  transition: all 200ms ease-out;
+  cursor: default;
+}
+
+.fee-card-surface:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card);
+  background: var(--fee-card-glow-hover), var(--bg-card);
+}
+
+.fee-card-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+/* 装饰与测高内容分层:负 bottom 的啃食装饰在层内裁切,
+   不再向 gridstack content 的 scrollHeight 贡献永久溢出。 */
+.fee-card-decorations {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.fee-card-value-wrap {
+  min-width: 0;
+}
+
+.fee-card-value {
+  font-size: clamp(13px, 16cqw, 30px);
+  font-weight: 700;
+  line-height: 1.2;
+  transition: color 300ms ease-out;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fee-card-value.primary { color: var(--primary); }
+.fee-card-value.warning { color: var(--status-warning); }
+.fee-card-value.error { color: var(--status-danger); }
+
+.fee-card-sub {
+  font-size: clamp(9px, 7.5cqw, 12px);
+  color: var(--text-secondary);
+  margin-top: 2px;
+  line-height: 1.35;
+}
+
+.chart-container {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}

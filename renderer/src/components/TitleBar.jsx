@@ -2,11 +2,12 @@
 // 关闭按钮行为与旧版一致(隐藏到托盘 = window:minimize)。
 // 刷新/设置点击有短暂图标动画;布局编辑按钮切换激活外观表示"编排中"。
 import React, { useEffect, useRef, useState } from 'react';
-import { send, toggleMini, windowDrag } from '../api.js';
+import { send, toggleMini, windowDrag, refreshDashboard } from '../api.js';
 import { SHEN } from '../shen-assets.js';
 
 export default function TitleBar({ editing, layoutLocked, onToggleLayoutEdit }) {
   const [spinning, setSpinning] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [gearTap, setGearTap] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [restoreDragging, setRestoreDragging] = useState(false);
@@ -61,9 +62,18 @@ export default function TitleBar({ editing, layoutLocked, onToggleLayoutEdit }) 
     });
   };
 
-  const onRefresh = () => {
-    send('refresh:dashboard');
+  const onRefresh = async () => {
+    if (spinning) return;
     setSpinning(true);
+    setRefreshFailed(false);
+    try {
+      const result = await refreshDashboard();
+      if (result?.failedChannels?.length) setRefreshFailed('部分刷新失败');
+    } catch (_) {
+      setRefreshFailed('刷新失败');
+    } finally {
+      setSpinning(false);
+    }
   };
   const onSettings = () => {
     send('open:settings');
@@ -89,11 +99,13 @@ export default function TitleBar({ editing, layoutLocked, onToggleLayoutEdit }) 
       </div>
       <img className="shen-deco shen-heart" src={SHEN.heart} alt="" aria-hidden="true" />
       <div className="titlebar-actions">
+        {refreshFailed ? <span className="refresh-error" role="alert">{refreshFailed}</span> : null}
         <button
           className={'titlebar-btn' + (spinning ? ' spin-refresh' : '')}
-          title="立即刷新"
+          title={refreshFailed ? refreshFailed + '，点击重试' : spinning ? '正在刷新' : '立即刷新'}
+          aria-busy={spinning}
+          disabled={spinning}
           onClick={onRefresh}
-          onAnimationEnd={() => setSpinning(false)}
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 4 23 10 17 10" /><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" /></svg>
         </button>

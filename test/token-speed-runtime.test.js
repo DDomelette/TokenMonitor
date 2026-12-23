@@ -274,3 +274,54 @@ test('existing speed history rebaselines once when the desktop root is introduce
   state = observe(151000, false);
   assert.equal(state.logicalTotal, 1000);
 });
+
+test('Kimi backfill adds only live tokens to speed and resumes normal deltas', () => {
+  const h = runtimeHarness({ components: { tokenSpeed: true } });
+  h.runtime.start();
+  const day = '2026-08-09';
+  for (const [total, scanComplete, liveByDay] of [
+    [50000, false, {}], [90017, true, { [day]: 17 }], [90020, true, undefined]
+  ]) {
+    h.store.set('usageDaily.kimi:' + day, { total });
+    h.runtime.observeProvider('kimi', FIXED_NOW, { channel: 'localLog', scanComplete, liveByDay });
+  }
+  h.runtime.flush();
+  const state = h.store.get('tokenSpeedRuntime').states.kimi;
+  assert.equal(state.logicalTotal, 20);
+  assert.equal(state.rawTotal, 90020);
+});
+
+test('Kimi recovery places missed usage in original sample intervals, excluding older history', () => {
+  const key = '2026-08-09';
+  const prior = {
+    rawDay: key, rawTotal: 100, logicalTotal: 100, observed: true, sourceStatus: 'unavailable',
+    points: [60, 50, 40, 30, 20, 10].map(seconds => ({
+      time: FIXED_NOW - seconds * 1000, total: 100, valid: seconds === 60
+    }))
+  };
+  const h = runtimeHarness({
+    components: { tokenSpeed: true },
+    tokenSpeedMigrations: { kimiDesktopLogRoot: true },
+    tokenSpeedRuntime: { version: 1, savedAt: FIXED_NOW - 10000, states: { kimi: prior } },
+    data: { tokenSpeed: { intervalSeconds: 30, providerFilter: 'kimi' } },
+    usageDaily: { ['kimi:' + key]: { total: 100 } }
+  });
+  h.runtime.start();
+  h.store.set('usageDaily', { ['kimi:' + key]: { total: 10166 } });
+  h.runtime.observeProvider('kimi', FIXED_NOW, {
+    scanComplete: true, liveByDay: {}, priorUsage: [
+      { time: FIXED_NOW - 15000, tokens: 42 },
+      { time: FIXED_NOW - 600000, tokens: 10000 },
+      { time: FIXED_NOW - 45000, tokens: 24 }
+    ]
+  });
+  const result = h.runtime.getSnapshot();
+  assert.equal(result.providers[0].deltaTokens, 42);
+  assert.equal(result.providers[0].tokensPerMinute, 84);
+  assert.equal(result.series.kimi.find(row => row.time === FIXED_NOW - 30000).deltaTokens, 24);
+  h.runtime.flush();
+  const state = h.store.get('tokenSpeedRuntime').states.kimi;
+  assert.equal(state.logicalTotal, 166);
+  assert.equal(state.rawTotal, 10166);
+  h.runtime.stop();
+});

@@ -22,7 +22,8 @@ const {
   resolveElectronSystemProxy
 } = require('./core/proxy-settings');
 const { createTokenSpeedRuntime } = require('./core/token-speed-runtime');
-const { createMiniMode, MINI_WIDTH, MINI_HEIGHT } = require('./core/mini-mode');
+const { createMiniMode } = require('./core/mini-mode');
+const { createWindowGeometry } = require('./core/window-geometry');
 const { wakeMostRelevantWindow } = require('./core/startup-windows');
 const { createEdgeDock } = require('./core/edge-dock');
 const { createBackdropTransitionManager } = require('./core/backdrop-transition');
@@ -57,10 +58,12 @@ let diagnostics = null;
 let getProxyInput = null;
 let tokenSpeedRuntime = null;
 let miniMode = null;
+let edgeAutoHide = false;
 let mcpRuntime = null;
 let ingestRuntime = null;
 let codexUsageRuntime = null;
 let moveDebounce = null;
+let unwatchDisplays;
 // 贴边自动隐藏状态机(issue #170),随主窗口创建
 let edgeDock = null;
 
@@ -93,15 +96,13 @@ app.on('second-instance', () => {
   if (edgeDock) edgeDock.reveal();
 });
 
-function getWinBounds() {
-  const win = store.get('window');
-  return {
-    x: win.x,
-    y: win.y,
-    width: win.width || 420,
-    height: win.height || 680
-  };
-}
+const { getWinBounds, rememberBounds, normalizeMainBounds, persistMainWindowBounds, fitToDisplay, watchDisplays } =
+  createWindowGeometry({
+    screen, store,
+    getMainWindow: () => mainWindow,
+    getMiniMode: () => miniMode,
+    getEdgeDock: () => edgeDock
+  });
 
 function sendMainWindowBounds() {
   if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -120,7 +121,10 @@ function broadcastToWindows(channel, ...args) {
 }
 
 function broadcastSettings() {
-  broadcastToWindows('settings:loaded', store.sanitizeSettings(store.store));
+  const settings = store.sanitizeSettings(store.store);
+  rememberBounds(settings.window);
+  edgeAutoHide = !!settings.window?.edgeAutoHide;
+  broadcastToWindows('settings:loaded', settings);
 }
 
 function broadcastSessionState() {
@@ -160,7 +164,8 @@ function createEdgeDockRuntime() {
   });
   // 重启恢复逻辑停靠:重新匹配当前显示器,落不进现存 workArea 的由状态机修正
   // 迷你模式始终可吸附(不受 edgeAutoHide 开关限制)
-  if (store.get('window.edgeAutoHide') || store.get('window.miniMode')) {
+  edgeAutoHide = !!store.get('window.edgeAutoHide');
+  if (edgeAutoHide || miniMode?.isActive()) {
     var meta = store.get('window.edgeDock');
     if (meta) edgeDock.restoreDock(meta, screen.getAllDisplays());
   }
@@ -243,7 +248,7 @@ function createMainWindow() {
     if (edgeDock && edgeDock.matchesCurrent(mainWindow.getBounds())) return;
     // 非回声 move = 用户在拖动:立即解除停靠,窗口才不会被吸附拽住
     // 迷你模式始终可吸附(微缩窗口支持贴边成竖条)
-    var dockEnabled = store.get('window.edgeAutoHide') || (miniMode && miniMode.isActive());
+    var dockEnabled = edgeAutoHide || miniMode?.isActive();
     if (edgeDock && dockEnabled) edgeDock.userMoveStarted();
     sendMainWindowBounds();
     clearTimeout(moveDebounce);
@@ -461,107 +466,6 @@ function updateTrayMenu() {
   tray.setContextMenu(contextMenu);
 }
 
-/* ======== 曲线点构建(旧逻辑原样保留) ======== */
-
-function buildCurvePoints(stats) {
-  const { localTodayStr } = require('./providers/deepseek/usage');
-  var tokenPoints = [];
-  var costPoints = [];
-  var todayStr = localTodayStr();
-
-  if (stats && stats.tokenDaily) {
-    var cumToken = 0;
-    stats.tokenDaily.forEach(function (d) {
-      if (d.date > todayStr) return;
-      cumToken += d.total;
-      tokenPoints.push({ time: new Date(d.date).getTime(), totalTokens: cumToken, cumTokens: cumToken, deltaTokens: d.total, totalCost: 0, deltaCost: 0 });
-    });
-  }
-
-  if (stats && stats.costDaily) {
-    var cumCost = 0;
-    stats.costDaily.forEach(function (d) {
-      if (d.date > todayStr) return;
-      cumCost += d.total;
-      costPoints.push({ time: new Date(d.date).getTime(), totalCost: cumCost, cumCost: cumCost, deltaCost: d.total, totalTokens: 0, deltaTokens: 0 });
-    });
-  }
-
-  return { token: tokenPoints, cost: costPoints };
-}
-
-/* ======== 窗口几何辅助 ======== */
-
-function persistMainWindowBounds() {
-  if (!mainWindow || mainWindow.isDestroyed()) return null;
-
-  // 迷你模式:位置尺寸单独记忆到 miniBounds,正常模式 bounds 不被迷你窗口覆盖
-  if (miniMode && miniMode.isActive()) {
-    var mini = mainWindow.getBounds();
-    // 进入迷你的过渡期内,setBounds 是异步的:回声 move 可能在 miniMode 已置真时
-    // 读到尚未缩小的正常尺寸,这种写入要丢弃(只接受迷你量级的尺寸)
-    if (mini.width <= MINI_WIDTH + 40 && mini.height <= MINI_HEIGHT + 40) {
-      store.set('window.miniBounds', mini);
-    }
-    return null;
-  }
-
-  // 停靠中(含已收起)持久化展开可见 bounds,隐藏坐标永不落盘(issue #170)
-  var meta = edgeDock && edgeDock.getDockMeta();
-  var bounds = meta ? { x: meta.expandedBounds.x, y: meta.expandedBounds.y, width: meta.expandedBounds.width, height: meta.expandedBounds.height } : mainWindow.getBounds();
-
-  // 退出迷你的过渡期回声:miniMode 已置假但窗口还没恢复,迷你尺寸不得写入正常档
-  // (正常窗口最小 380×200,不可能合法地小于迷你尺寸)
-  if (!meta && bounds.width <= MINI_WIDTH + 2 && bounds.height <= MINI_HEIGHT + 2) return null;
-
-  store.set('window.width', bounds.width);
-  store.set('window.height', bounds.height);
-  store.set('window.x', bounds.x);
-  store.set('window.y', bounds.y);
-
-  return bounds;
-}
-
-function normalizeMainBounds(bounds) {
-  var current = mainWindow.getBounds();
-
-  function finite(value, fallback) {
-    var num = Number(value);
-    return Number.isFinite(num) ? Math.round(num) : fallback;
-  }
-
-  function clamp(value, min, max) {
-    if (value < min) return min;
-    if (value > max) return max;
-    return value;
-  }
-
-  var width = clamp(finite(bounds && bounds.width, current.width), 380, 2400);
-  var height = clamp(finite(bounds && bounds.height, current.height), 200, 1600);
-  var edge = bounds && typeof bounds.edge === 'string' ? bounds.edge : '';
-  var x = current.x;
-  var y = current.y;
-
-  if (edge.indexOf('w') !== -1) {
-    x = current.x + current.width - width;
-  } else if (!edge) {
-    x = finite(bounds && bounds.x, current.x);
-  }
-
-  if (edge.indexOf('n') !== -1) {
-    y = current.y + current.height - height;
-  } else if (!edge) {
-    y = finite(bounds && bounds.y, current.y);
-  }
-
-  return {
-    x: x,
-    y: y,
-    width: width,
-    height: height
-  };
-}
-
 /* ======== 设置窗口 ======== */
 
 function createSettingsWindow() {
@@ -686,9 +590,11 @@ function applySetting(key, value) {
       break;
     case 'window.followSystemTheme':
     case 'window.darkMode':
+      miniMode?.syncSize();
       applyTheme();
       break;
     case 'window.edgeAutoHide':
+      edgeAutoHide = !!value;
       // 关闭开关:即使已收起也先完整恢复,再清停靠状态(issue #170)
       if (!value && edgeDock) edgeDock.disable();
       break;
@@ -807,7 +713,7 @@ function startSchedulerRuntime(codexRuntime) {
     broadcast: broadcastToWindows,
     onStateChange: (providerId, state) => {
       if (providerId !== 'deepseek' || !state) return;
-      if (state.authStatus === 'expired' && state.lastError) {
+      if (state.authStatus === 'expired' && state.channelErrors.usage?.auth) {
         expireSession(runtime, '会话已过期，请重新登录');
         store.delete('providers.deepseek.sessionToken');
         updateTrayMenu();
@@ -973,7 +879,9 @@ app.whenReady().then(() => {
   });
   ingestRuntime.start();
 
+  unwatchDisplays = watchDisplays();
   miniMode = createMiniMode({
+    fitToDisplay,
     store,
     getMainWindow: () => mainWindow,
     getEdgeDock: () => edgeDock,
@@ -1017,8 +925,7 @@ app.whenReady().then(() => {
     applySetting,
     persistMainWindowBounds,
     normalizeMainBounds,
-    sendMainWindowBounds,
-    buildCurvePoints
+    sendMainWindowBounds
   });
 
   createTray();
@@ -1061,6 +968,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   app.isQuitting = true;
+  if (unwatchDisplays) unwatchDisplays();
   if (tokenSpeedRuntime) tokenSpeedRuntime.stop();
   if (scheduler) scheduler.stop();
   if (codexUsageRuntime) { codexUsageRuntime.stop(); codexUsageRuntime = null; }

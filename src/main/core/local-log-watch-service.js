@@ -1,3 +1,4 @@
+const { wslDistroFromPath } = require('../providers/kimi/wsl-roots');
 const fs = require('node:fs');
 
 function createLocalLogWatchService(options = {}) {
@@ -128,6 +129,11 @@ function createLocalLogWatchService(options = {}) {
     const existingRoots = [];
     state.failures = new Map();
     roots.forEach((root) => {
+      // WSL 只走有运行状态保护的异步轮询，避免同步文件探测唤醒已停机的发行版。
+      if (wslDistroFromPath(root)) {
+        state.failures.set(root, 'poll-only');
+        return;
+      }
       let exists = false;
       try {
         exists = fsImpl.existsSync(root);

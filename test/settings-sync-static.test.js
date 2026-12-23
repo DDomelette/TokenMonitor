@@ -19,9 +19,9 @@ test('React dashboard initializes layout from the same settings object via valid
   assert.match(dashboard, /validateState\(([A-Za-z_$][\w$]*)\.layout,\s*\1\)/);
 });
 
-test('React dashboard persists layout edits back through settings:update', () => {
-  assert.match(dashboard, /settings:update/);
-  assert.match(dashboard, /key: 'layout'/);
+test('React dashboard awaits layout persistence and exposes a retry', () => {
+  assert.match(dashboard, /await saveSetting\('layout', next\)/);
+  assert.match(dashboard, /onRetry=\{\(\) => saveLayout\(layoutRef.current\)/);
 });
 
 test('React dashboard is driven by the policy registry', () => {

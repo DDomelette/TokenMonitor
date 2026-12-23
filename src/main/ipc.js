@@ -1,31 +1,24 @@
+const { snapshotReader } = require('./core/log-state');
 // 主进程 IPC 模块:全部 ipcMain 处理器 + 缩放状态机。
 // 依赖由 index.js 注入(deps),窗口创建/生命周期仍留在 index.js。
 const { ipcMain, BrowserWindow } = require('electron');
+const { createHistorySyncService } = require('./core/history-sync-service');
 const { buildHeatmap } = require('./core/heatmap');
-const { buildUsageCharts } = require('./core/usage-charts');
+const { buildUsageCharts, mergeCostDaily } = require('./core/usage-charts');
 const { beijingDayKey } = require('./core/beijing-calendar');
 const { sanitizeSettings, isWritableSettingKey, resolveWritableSettingKey } = require('./core/settings-security');
 const { resetSettingsStore } = require('./core/settings-reset');
 const { saveSetting } = require('./core/settings-write');
 const { replaceDeepseekApiKey } = require('./core/api-key-replacement');
-const { retentionStartDay } = require('./core/usage-retention');
-const { inclusiveBeijingDayCount } = require('./core/beijing-calendar');
 const { getSessionSnapshot } = require('./core/session-state');
 const { skipDeepseekLogin } = require('./core/startup-windows');
-const { syncDeepSeekHistory, rescanLocalLogs, scanLocalLogIncremental } = require('./core/history-sync');
-const { summarizeProviderError } = require('./core/provider-error-summary');
-const { UsageFetcher } = require('./providers/deepseek/usage');
 const { captureWebSession, writeWebTokens } = require('./providers/kimi/web-session');
-const { httpGet } = require('./core/http');
-const { SYSTEM_PROXY_VALUE, resolveElectronSystemProxy } = require('./core/proxy-settings');
 const { registerDiagnosticsIpc } = require('./core/diagnostics/ipc-registration');
 const { detectProxyPort } = require('./core/proxy-detect');
 const { buildDshDashboard } = require('./core/dsh-dashboard');
-const { MINI_WIDTH, MINI_HEIGHT } = require('./core/mini-mode');
 const { createMaximizedDrag } = require('./core/maximized-drag');
 const {
-  PUSH_USAGE_KEY,
-  PUSH_COST_KEY,
+  effectiveUsageDailyCost,
   effectiveUsageDaily
 } = require('./core/dsh-usage-merge');
 
@@ -70,27 +63,16 @@ module.exports = function setupIPC(deps) {
       const stats = {
         cost: st.usage.cost.aggregate,
         token: st.usage.amount.aggregate,
-        costDaily: st.usage.cost.dailyData,
+        costDaily: mergeCostDaily(st.usage.cost.dailyData, deps.store.get('usageDailyCost')),
         tokenDaily: st.usage.amount.dailyData
       };
       payload.stats = stats;
-      const curves = deps.buildCurvePoints(stats);
-      payload.curveToken = curves.token;
-      payload.curveCost = curves.cost;
     }
     if (pid === 'dsh') {
       // DSH 平台数据源是本地遥测文件聚合 + push 聚合(dsh: 前缀日行),
-      // 与 deepseek stats 同构后复用同一套 buildCurvePoints 生成曲线。
-      const stats = buildDshDashboard(
-        deps.store.get('usageDaily') || {},
-        deps.store.get('usageDailyCost') || {},
-        deps.store.get(PUSH_USAGE_KEY) || {},
-        deps.store.get(PUSH_COST_KEY) || {}
-      );
+      const daily = snapshotReader(deps.store);
+      const stats = buildDshDashboard(effectiveUsageDaily(daily), effectiveUsageDailyCost(daily));
       payload.stats = stats;
-      const curves = deps.buildCurvePoints(stats);
-      payload.curveToken = curves.token;
-      payload.curveCost = curves.cost;
     }
     return payload;
   }
@@ -147,11 +129,12 @@ module.exports = function setupIPC(deps) {
       tokenDaily: usage.amount && usage.amount.dailyData,
       costDaily: usage.cost && usage.cost.dailyData
     } : null;
+    const daily = snapshotReader(deps.store);
     return buildUsageCharts({
       days: arg && arg.days,
       today: beijingDayKey(),
-      usageDaily: effectiveUsageDaily(deps.store),
-      usageDailyCost: deps.store.get('usageDailyCost') || {},
+      usageDaily: daily.get('usageDaily') || {},
+      usageDailyCost: daily.get('usageDailyCost') || {},
       deepseekStats
     });
   });
@@ -198,187 +181,14 @@ module.exports = function setupIPC(deps) {
 
   /* ======== History Sync ======== */
 
+  const syncHistory = createHistorySyncService(deps);
   ipcMain.handle('sync:history', async (event) => {
     const sendProgress = (p) => {
       try {
         event.sender.send('sync:progress', p);
       } catch (e) { /* 设置窗口已关闭,进度丢弃 */ }
     };
-    const readStore = (k) => deps.store.get(k);
-    const writeStore = (k, v) => deps.store.set(k, v);
-    const deleteStore = (k) => deps.store.delete(k);
-    const runLocalLogExclusive = (providerId, operation) =>
-      deps.scheduler && typeof deps.scheduler.runExclusive === 'function'
-        ? deps.scheduler.runExclusive(providerId, 'localLog', operation)
-        : operation();
-    const summary = {};
-    const warnings = [];
-    const providerLabels = { deepseek: 'DeepSeek', codex: 'Codex', kimi: 'Kimi', dsh: 'DeepSeek Harness' };
-
-    function describeSyncError(error) {
-      if (error && error.code === 'LOCAL_LOG_RESCAN_INCOMPLETE') return '本机日志扫描未在限定轮次内完成';
-      if (/Codex usage migration failed/i.test(String((error && error.message) || ''))) return '本机日志读取失败';
-      return summarizeProviderError(error);
-    }
-
-    function skipProvider(providerId, error) {
-      const label = providerLabels[providerId] || providerId;
-      const detail = describeSyncError(error);
-      summary[providerId] = { skipped: true, reason: 'failed' };
-      warnings.push(label + ' 历史同步失败，已跳过：' + detail + '。');
-      try {
-        console.warn('[sync:history] ' + providerId + ' failed: '
-          + (error && error.code ? error.code + ': ' : '') + detail);
-      } catch (_) { /* 日志失败不影响同步 */ }
-    }
-
-    function wslSkipWarning(distros) {
-      const scope = Array.isArray(distros) && distros.length ? '（' + distros.join('、') + '）' : '';
-      return '在 WSL' + scope + ' 中未找到 Kimi 日志，对应程序可能未启动或已不再使用；已跳过该来源，现有 Kimi 历史已保留。';
-    }
-
-    try {
-      const token = deps.store.get('providers.deepseek.sessionToken');
-      if (token) {
-        const storedProxy = deps.store.get('providers.proxyUrl') || null;
-        const proxyUrl = storedProxy === SYSTEM_PROXY_VALUE ? resolveElectronSystemProxy : storedProxy;
-        const fetcher = new UsageFetcher();
-        summary.deepseek = await syncDeepSeekHistory({
-          fetchMonth: (year, month) =>
-            fetcher.fetchUsageAmount(token, month, year, { httpGet, proxyUrl }).then((r) => r.dailyData),
-          readStore,
-          writeStore,
-          onProgress: sendProgress
-        });
-      } else {
-        summary.deepseek = { skipped: true, reason: 'not-logged-in' };
-      }
-    } catch (error) {
-      skipProvider('deepseek', error);
-    }
-
-    // Codex 手动历史同步走运行时安全影子重建(全局事件去重 + 单次快照提交);
-    // 未注入运行时(兼容测试夹具)时回退到通用事务性重扫。失败只影响本平台。
-    try {
-      const codexProvider = deps.registry.get('codex');
-      if (codexProvider && typeof codexProvider.readLocalLog === 'function') {
-        summary.codex = deps.codexUsageRuntime
-          ? await deps.codexUsageRuntime.rebuild({ onProgress: sendProgress })
-          : await runLocalLogExclusive('codex', () => rescanLocalLogs({
-            providerId: 'codex',
-            readLocalLog: () => codexProvider.readLocalLog({ store: deps.store }, { retainAll: true }),
-            readStore,
-            writeStore,
-            deleteStore,
-            onProgress: sendProgress
-          }));
-      } else {
-        summary.codex = { daysRebuilt: 0, earliestDate: null, skipped: true };
-      }
-    } catch (error) {
-      skipProvider('codex', error);
-    }
-
-    // Kimi 单独隔离:全量重建遇到不可用的 WSL 源时，事务性回滚本轮重建，
-    // 保留已有历史并改走分批增量追加可读来源，把缺失来源作为提示返回。
-    try {
-      const kimiProvider = deps.registry.get('kimi');
-      if (kimiProvider && typeof kimiProvider.readLocalLog === 'function') {
-        // 手动同步前刷新一次系统扫描,新出现的 WSL 发行版也能纳入
-        if (typeof deps.refreshKimiAutoRoots === 'function') {
-          await deps.refreshKimiAutoRoots();
-        }
-        summary.kimi = await runLocalLogExclusive('kimi', async () => {
-          try {
-            return await rescanLocalLogs({
-              providerId: 'kimi',
-              readLocalLog: () => kimiProvider.readLocalLog({ store: deps.store }, { retainAll: true }),
-              readStore,
-              writeStore,
-              deleteStore,
-              onProgress: sendProgress
-            });
-          } catch (error) {
-            if (!error || error.code !== 'WSL_LOG_ROOT_UNAVAILABLE') throw error;
-            const wslDistros = Array.isArray(error.wslDistros) ? error.wslDistros : [];
-            try {
-              const incremental = await scanLocalLogIncremental({
-                providerId: 'kimi',
-                readLocalLog: () => kimiProvider.readLocalLog({ store: deps.store }),
-                onProgress: sendProgress
-              });
-              return { skipped: true, reason: 'wsl-unavailable', wslDistros, incremental };
-            } catch (incrementalError) {
-              return {
-                skipped: true,
-                reason: 'wsl-unavailable',
-                wslDistros,
-                incrementalError: describeSyncError(incrementalError)
-              };
-            }
-          }
-        });
-        if (summary.kimi && summary.kimi.reason === 'wsl-unavailable') {
-          warnings.push(wslSkipWarning(summary.kimi.wslDistros));
-          if (summary.kimi.incrementalError) {
-            warnings.push('Kimi 本机日志增量追加失败，稍后会自动重试：' + summary.kimi.incrementalError + '。');
-          }
-        }
-      } else {
-        summary.kimi = { daysRebuilt: 0, earliestDate: null, skipped: true };
-      }
-    } catch (error) {
-      skipProvider('kimi', error);
-    }
-
-    try {
-      const dshProvider = deps.registry.get('dsh');
-      if (dshProvider && typeof dshProvider.readLocalLog === 'function') {
-        summary.dsh = await runLocalLogExclusive('dsh', () => rescanLocalLogs({
-          providerId: 'dsh',
-          readLocalLog: () => dshProvider.readLocalLog({ store: deps.store }, { retainAll: true }),
-          readStore,
-          writeStore,
-          deleteStore,
-          onProgress: sendProgress
-        }));
-      } else {
-        summary.dsh = { daysRebuilt: 0, earliestDate: null, skipped: true };
-      }
-    } catch (error) {
-      skipProvider('dsh', error);
-    }
-
-    if (warnings.length) summary.warnings = warnings;
-
-    // 历史保留提示:最早日期落在保留窗口外时给出建议天数(只提示不擅改)
-    const historyDays = deps.store.get('data.historyDays');
-    const earliest = [summary.deepseek, summary.codex, summary.kimi, summary.dsh]
-      .map((r) => r && r.earliestDate)
-      .filter(Boolean)
-      .sort()[0] || null;
-    if (earliest && Number.isInteger(historyDays) && historyDays > 0 && earliest < retentionStartDay(historyDays)) {
-      summary.retentionHint = {
-        historyDays,
-        earliestDate: earliest,
-        suggestedDays: inclusiveBeijingDayCount(earliest)
-      };
-    }
-
-    if (deps.tokenSpeedRuntime && typeof deps.tokenSpeedRuntime.rebaselineAll === 'function') {
-      deps.tokenSpeedRuntime.rebaselineAll();
-    }
-
-    // 重建本身已修改历史,即使后续轮询无新增数据或网络失败也要刷新缓存。
-    if (typeof deps.broadcast === 'function') {
-      deps.broadcast('providers:changed', deps.scheduler.getSnapshot(), { providerId: '__all__', channel: 'all' });
-    }
-
-    // 广播 providers:changed,渲染端 TokenHeatmap/ProviderBar 已订阅,会自动重取 get:heatmap
-    if (deps.scheduler && typeof deps.scheduler.pollAll === 'function') {
-      await deps.scheduler.pollAll();
-    }
-    return summary;
+    return syncHistory(sendProgress);
   });
 
   /* ======== MCP 服务 ======== */
@@ -449,6 +259,7 @@ module.exports = function setupIPC(deps) {
   });
 
   ipcMain.on('settings:reset', () => {
+    if (deps.miniMode?.isActive()) deps.miniMode.exit();
     resetSettingsStore(deps.store);
     if (deps.tokenSpeedRuntime && typeof deps.tokenSpeedRuntime.applySettings === 'function') {
       deps.tokenSpeedRuntime.applySettings();
@@ -521,8 +332,7 @@ module.exports = function setupIPC(deps) {
       next = {
         x: Number.isFinite(mx) ? Math.round(mx) : current.x,
         y: Number.isFinite(my) ? Math.round(my) : current.y,
-        width: MINI_WIDTH,
-        height: MINI_HEIGHT
+        ...deps.miniMode.getSize()
       };
     } else {
       next = deps.normalizeMainBounds(bounds);
@@ -605,9 +415,16 @@ module.exports = function setupIPC(deps) {
     if (win && !win.isDestroyed()) win.close();
   });
 
-  ipcMain.on('refresh:dashboard', async () => {
-    await deps.scheduler.pollAll();
-  });
+  // 新客户端等待刷新实际完成。兼容旧的单向刷新请求。
+  let refreshing;
+  function refreshDashboard() {
+    if (!refreshing) {
+      refreshing = Promise.resolve().then(() => deps.scheduler.pollAll()).finally(() => { refreshing = null; });
+    }
+    return refreshing;
+  }
+  ipcMain.handle('refresh:dashboard', refreshDashboard);
+  ipcMain.on('refresh:dashboard', () => { refreshDashboard().catch(() => {}); });
 
   ipcMain.on('open:settings', (event) => {
     deps.createSettingsWindow();

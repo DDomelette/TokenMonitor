@@ -1,0 +1,107 @@
+/* gridstack 基础覆写:隐藏默认边框,内容占满(margin 由 --gs-item-margin-* 变量生效,勿再 inset:0 覆盖) */
+.grid-stack {
+  background: transparent;
+}
+
+/* 编辑模式拖拽柄:移动模块的唯一抓手,视觉弱化但保留足够命中区域 */
+.module-drag-handle {
+  display: none;
+}
+
+.grid-stack.editing .module-drag-handle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 36px;
+  height: 10px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  opacity: 0.55;
+  cursor: grab;
+  transition: opacity 150ms ease, background-color 150ms ease;
+  /* 必须压过 gridstack 缩放手柄的 z-index:100,否则拖拽柄被 n 手柄盖住点不到 */
+  z-index: 110;
+}
+
+.grid-stack.editing .module-drag-handle:hover {
+  background: color-mix(in srgb, var(--primary) 22%, transparent);
+  opacity: 1;
+}
+
+.module-drag-handle::before {
+  content: '•••';
+  font-size: 8px;
+  letter-spacing: 1px;
+  color: var(--text-secondary);
+  line-height: 1;
+}
+
+.grid-stack.editing .module-drag-handle:active {
+  cursor: grabbing;
+}
+
+/* 去掉 GridStack 四角双向箭头;八向命中区域全部保留,只在右下角显示细小折线 */
+.grid-stack.editing .grid-stack-item > .ui-resizable-handle {
+  background-image: none;
+}
+
+.grid-stack.editing .grid-stack-item > .ui-resizable-n,
+.grid-stack.editing .grid-stack-item > .ui-resizable-s {
+  height: 10px;
+}
+
+.grid-stack.editing .grid-stack-item > .ui-resizable-e,
+.grid-stack.editing .grid-stack-item > .ui-resizable-w {
+  width: 10px;
+}
+
+.grid-stack.editing .grid-stack-item > .ui-resizable-se {
+  width: 22px;
+  height: 22px;
+  transform: none;
+  opacity: 0.38;
+  transition: opacity 150ms ease;
+}
+
+.grid-stack.editing .grid-stack-item > .ui-resizable-se::before,
+.grid-stack.editing .grid-stack-item > .ui-resizable-se::after {
+  content: '';
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  border-right: 1.5px solid var(--text-secondary);
+  border-bottom: 1.5px solid var(--text-secondary);
+  border-radius: 0 0 2px 0;
+}
+
+.grid-stack.editing .grid-stack-item > .ui-resizable-se::before {
+  width: 8px;
+  height: 8px;
+}
+
+.grid-stack.editing .grid-stack-item > .ui-resizable-se::after {
+  width: 4px;
+  height: 4px;
+}
+
+.grid-stack.editing .grid-stack-item:hover > .ui-resizable-se,
+.grid-stack.editing .grid-stack-item.ui-resizable-resizing > .ui-resizable-se {
+  opacity: 0.9;
+}
+
+/* 优先级须压过 gridstack.min.css 的 .grid-stack-item > .grid-stack-item-content{overflow-y:auto}:
+   内容始终限制在卡片边界；自动模式测高恢复完整内容，手动模式允许用户裁切。 */
+.grid-stack > .grid-stack-item > .grid-stack-item-content {
+  overflow: hidden;
+}
+
+/* 编辑态的结构边界优先于主题装饰溢出:半宽/矮卡内容可裁切,
+   但绝不能画到相邻组件上;退出编辑后仅自动模式恢复完整内容 */
+.grid-stack.editing > .grid-stack-item > .grid-stack-item-content {
+  overflow: hidden !important;
+}

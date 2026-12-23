@@ -7,6 +7,10 @@ const data = createProviderData(api);
 export const initProviders = data.init;
 export const refreshProviders = data.refreshProviders;
 
+export function useProviderLoadState() {
+  return useSyncExternalStore(data.subscribe, data.getLoadState, data.getLoadState);
+}
+
 export function useProviders() {
   return useSyncExternalStore(data.subscribe, data.getSnapshot, data.getSnapshot);
 }

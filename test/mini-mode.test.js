@@ -196,3 +196,18 @@ test('applyOnCreate disables maximize when persisted mini mode is on', () => {
   on.mini.applyOnCreate(on.win);
   assert.equal(on.win.maximizable, false);
 });
+
+test('switching mini themes updates bounds, drag size and constraints without moving the window', () => {
+  const { store, win, mini } = makeHarness();
+  mini.enter();
+  store.set('window.followSystemTheme', false);
+  store.set('window.darkMode', 'shen-chan');
+  assert.equal(mini.syncSize(), true);
+  assert.deepEqual(win.bounds, { x: 100, y: 100, width: 240, height: 219 });
+  assert.deepEqual(mini.getSize(), { width: 240, height: 219 });
+  assert.deepEqual(win.maxSize, [240, 219]);
+  assert.deepEqual(win.minSize, [240, 219]);
+  store.set('window.followSystemTheme', true);
+  mini.syncSize();
+  assert.deepEqual(win.bounds, { x: 100, y: 100, width: MINI_WIDTH, height: MINI_HEIGHT });
+});

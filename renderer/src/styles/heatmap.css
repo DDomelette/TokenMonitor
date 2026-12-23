@@ -1,0 +1,178 @@
+/* ======== Token 活动热力图：结构与其他统计卡保持一致 ======== */
+.heatmap-widget {
+  width: 100%;
+  min-width: 0;
+}
+
+.heatmap-head {
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.heatmap-heading { flex: none; }
+
+.heatmap-providers {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+  margin-left: auto;
+}
+
+.heatmap-modes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.heatmap-mode-control { flex: none; }
+
+.heatmap-total {
+  margin-left: auto;
+  color: var(--primary-dark);
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.heatmap-local-only {
+  align-self: center;
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+.heatmap-grid {
+  display: flex;
+  gap: 2px;
+}
+
+.heatmap-grid-daily .heatmap-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.heatmap-cell {
+  border-radius: 3px;
+  transition: background-color 180ms ease-out, outline-color 120ms ease-out;
+}
+
+.heatmap-cell:hover {
+  outline: 1px solid var(--primary-dark);
+  outline-offset: 0;
+}
+
+.heatmap-months {
+  display: flex;
+  gap: 2px;
+  margin-top: 5px;
+}
+
+.heatmap-month-cell {
+  position: relative;
+  height: 14px;
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+/* 标签可跨入相邻空列；最后一列右对齐，避免文字被卡片右缘裁切。 */
+.heatmap-month-text {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+}
+
+.heatmap-month-text.last {
+  left: auto;
+  right: 0;
+}
+
+.heatmap-legend {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 8px;
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+.heatmap-legend-cell {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.heatmap-tooltip {
+  position: fixed;
+  transform: translate(-50%, -100%);
+  padding: 9px 11px;
+  border: 1px solid var(--chart-tooltip-border);
+  border-radius: 9px;
+  background: var(--chart-tooltip-bg);
+  box-shadow: var(--chart-tooltip-shadow);
+  color: var(--chart-tooltip-text);
+  font-size: 11px;
+  line-height: 1.6;
+  pointer-events: none;
+  z-index: 10000;
+  white-space: nowrap;
+  transition: left 0.12s ease-out, top 0.12s ease-out, opacity 0.26s ease-out;
+  animation: heatmap-tip-in 260ms ease-out;
+}
+
+@keyframes heatmap-tip-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.heatmap-tooltip.fading {
+  opacity: 0;
+  transition: left 0.12s ease-out, top 0.12s ease-out, opacity 0.32s ease-in-out;
+}
+
+.heatmap-tooltip-head,
+.heatmap-tooltip-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.heatmap-tooltip-head {
+  align-items: baseline;
+  margin-bottom: 3px;
+}
+
+.heatmap-tooltip-date,
+.heatmap-tooltip-total { font-weight: 600; }
+
+.heatmap-tooltip-total {
+  color: var(--chart-tooltip-accent);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.heatmap-tooltip.below { transform: translate(-50%, 0); }
+.heatmap-tooltip-label { color: var(--chart-tooltip-label); }
+.heatmap-tooltip-value { font-variant-numeric: tabular-nums; }
+
+@container (max-width: 560px) {
+  .heatmap-providers { justify-content: flex-start; margin-left: 0; }
+}
+
+@container (max-width: 420px) {
+  .heatmap-widget .usage-chart-subtitle { display: none; }
+}
+
+@container (max-width: 340px) {
+  .heatmap-providers .chart-range-option { min-height: 23px; padding: 0 6px; font-size: 9px; }
+  .heatmap-total { flex-basis: 100%; margin-left: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .heatmap-cell,
+  .heatmap-tooltip { transition: none; animation: none; }
+}

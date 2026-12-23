@@ -59,6 +59,7 @@ contextBridge.exposeInMainWorld('api', {
   invoke: (channel, ...args) => {
     const validChannels = [
       'get:settings',
+      'refresh:dashboard',
       'settings:save',
       'settings:replace-api-key',
       'get:dashboard',

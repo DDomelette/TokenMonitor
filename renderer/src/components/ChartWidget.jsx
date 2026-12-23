@@ -1,6 +1,5 @@
 // 统一统计图：model-bar 按模型堆叠；token-line / cost-line 展示日增与区间累计。
 import React, { useRef } from 'react';
-import echarts from '../lib/echarts.js';
 import useECharts from '../hooks/useECharts.js';
 import useBeijingDayKey from '../hooks/useBeijingDayKey.js';
 import { getTheme, getBarTheme, getSemanticChartTheme, colorWithAlpha } from '../lib/chartTheme.js';
@@ -231,10 +230,10 @@ export function buildTrendOption(dom, dates, metric, config) {
         lineStyle: { color: config.color, width: 2 },
         itemStyle: { color: config.color },
         areaStyle: {
-          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          color: { type: 'linear', x: 0, y: 0, x2: 0, y2: 1, colorStops: [
             { offset: 0, color: config.areaColor },
             { offset: 1, color: colorWithAlpha(config.color, 0) }
-          ])
+          ] }
         },
         data: data.cumulative
       }
@@ -276,7 +275,7 @@ export default function ChartWidget({ id }) {
     cumulativeName: '区间累计'
   };
 
-  useECharts(domRef, () => {
+  const engine = useECharts(domRef, () => {
     if (!data || !copy) return {};
     if (isModel) return buildStackedOption(domRef.current, data.dates, modelSeries);
     return buildTrendOption(domRef.current, data.dates, metric, trendConfig);
@@ -288,7 +287,7 @@ export default function ChartWidget({ id }) {
     { id: 'cumulative', name: trendConfig.cumulativeName, color: trendConfig.color, line: true }
   ];
   return (
-    <UsageChartFrame
+    <UsageChartFrame engine={engine}
       title={copy.title}
       subtitle={copy.subtitle}
       value={metric ? (id === 'cost-line' ? formatCost(metric.total) : formatToken(metric.total)) : '—'}

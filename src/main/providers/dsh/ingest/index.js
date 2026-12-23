@@ -3,6 +3,7 @@
 const { normalizeIngestConfig, BASE_PORT, MAX_PORT } = require('./config');
 const { ensureIngestToken, rotateIngestToken, INGEST_TOKEN_KEY } = require('./token');
 const { createIngestApply } = require('./apply');
+const { serializeService } = require('../../../core/service-lifecycle');
 const { startIngestServer } = require('./server');
 
 function startIngest(options = {}) {
@@ -47,7 +48,7 @@ function startIngest(options = {}) {
     try {
       apply.pruneStoredRegistry();
       const token = ensureIngestToken(store);
-      server = await startIngestServer({
+      server = await (options.startServer || startIngestServer)({
         host: cfg.listenHost,
         basePort: options.basePort || cfg.basePort,
         maxPort: options.basePort ? options.basePort : cfg.maxPort,
@@ -71,9 +72,17 @@ function startIngest(options = {}) {
     await current.close();
   }
 
+  async function rotateToken() {
+    const token = rotateIngestToken(store);
+    if (server) {
+      await stop();
+      await start();
+    }
+    return token;
+  }
+
   return {
-    start,
-    stop,
+    ...serializeService({ start, stop, rotateToken }),
     isRunning: () => !!server,
     getConnectionInfo() {
       return {
@@ -85,14 +94,6 @@ function startIngest(options = {}) {
         token: store.get(INGEST_TOKEN_KEY) || null,
         diagnostics: JSON.parse(JSON.stringify(diagnostics))
       };
-    },
-    async rotateToken() {
-      const token = rotateIngestToken(store);
-      if (server) {
-        await stop();
-        await start();
-      }
-      return token;
     },
     handle: (body) => (apply ? apply.handle(body) : Promise.reject(new Error('ingest not running')))
   };

@@ -1,6 +1,10 @@
-// 历史用量同步:DeepSeek 逐月全量回填 + Codex/Kimi 本机日志全量重扫。
+const { COVERAGE_KEY: DSH_COVERAGE, forLocalRebuild } = require('./dsh-coverage');
+const { commitLogState, assertDayCoverage, assertCursorCoverage } = require('./log-state');
+// 历史用量同步:DeepSeek 逐月全量回填 + 本机日志全量重扫。
 // 纯逻辑模块,依赖全部注入,便于 node --test 直测。
-const { retentionStartDay, localDayString } = require('./usage-retention');
+const { retentionStartDay } = require('./usage-retention');
+const { beijingDateParts } = require('./beijing-calendar');
+const { isDeepStrictEqual } = require('node:util');
 
 const MAX_MONTHS = 36;
 // 连续空月停止阈值:12,容忍使用量稀疏的长间隔(曾有 5/6 月空、4 月有数据的真实案例)
@@ -19,6 +23,7 @@ const EMPTY_MONTHS_KEY = 'providers.deepseek.syncedEmptyMonths';
 // "标记+有数据"会让整月可信被跳过,窗口内的空洞永久显示 0(真实案例二)。
 // 这里记录每月同步时的窗口起点(无窗口时为 'FULL'):可信 = 覆盖起点不晚于
 // 当前窗口对该月的需求起点;无记录的老标记用"该月现存最早日"兜底推断。
+const COST_COVERAGE_KEY = 'providers.deepseek.syncedCostCoverage';
 const COVERAGE_KEY = 'providers.deepseek.syncedCoverage';
 
 function defaultSleep(ms) {
@@ -50,14 +55,20 @@ async function syncDeepSeekHistory(options) {
   const onProgress = options.onProgress || null;
   const sleep = options.sleep || defaultSleep;
   const current = options.now ? new Date(options.now) : new Date();
-  let year = current.getFullYear();
-  let month = current.getMonth() + 1;
+  let { year, month } = beijingDateParts(current.getTime());
 
-  const usageDaily = readStore('usageDaily') || {};
+  const usageDaily = structuredClone(readStore('usageDaily') || {});
+  const updates = {};
+  const fetchCosts = options.fetchCostMonth;
+  const existingCosts = fetchCosts ? { ...readStore('usageDailyCost') } : {};
+  const costCoverage = fetchCosts ? { ...readStore(COST_COVERAGE_KEY) } : {};
+  const costUpdates = {};
+  const costMonthsFailed = [];
+  let costMonthsFetched = 0;
   const syncedMonths = new Set(readStore(SYNCED_MONTHS_KEY) || []);
   const emptyMonths = new Set(readStore(EMPTY_MONTHS_KEY) || []);
   const coverage = Object.assign({}, readStore(COVERAGE_KEY) || {});
-  // 保留窗口起点(本地日历日,含,与本次同步的 now 对齐);未设置保留天数时不做窗口过滤
+  // 保留窗口起点(北京日历日,含,与本次同步的 now 对齐);未设置保留天数时不做窗口过滤
   const cutoff = retentionStartDay(readStore('data.historyDays'), current.getTime());
   // usageDaily 中实际有数据的 deepseek 月份(抓取写入时同步更新),
   // 及每月现存最早日(无覆盖记录的老标记的兜底推断依据)
@@ -92,11 +103,30 @@ async function syncDeepSeekHistory(options) {
 
   for (let i = 0; i < MAX_MONTHS && emptyStreak < EMPTY_STREAK_STOP; i++) {
     const key = monthKey(year, month);
-    // 月份按新到旧迭代,整月(new Date(y, m, 0) = 该月最后一天)落在窗口外时,
-    // 更老的月份必然也在窗外,直接终止。
-    if (cutoff && localDayString(new Date(year, month, 0).getTime()) < cutoff) break;
+    if (cutoff && key < cutoff.slice(0, 7)) break;
     const trusted = (syncedMonths.has(key) && dataMonths.has(key) && monthCoversWindow(key))
       || (emptyMonths.has(key) && monthCoversWindow(key));
+    // 费用独立于 Token 月标记。月初、保留期扩大或曾经只补过用量时仍需补费用。
+    const costStart = costCoverage[key];
+    const required = cutoff && cutoff > key + '-01' ? cutoff : key + '-01';
+    const costCovered = costStart === 'FULL' || (costStart && costStart <= required);
+    if (fetchCosts && (i === 0 || !costCovered)) {
+      try {
+        const days = await fetchMonthWithRetry(fetchCosts, year, month);
+        if (!Array.isArray(days)) throw new TypeError('Invalid cost data');
+        for (const day of days) {
+          if (typeof day?.date !== 'string' || !day.date.startsWith(key + '-') || day.date < required) continue;
+          if (!Number.isFinite(day.total) || day.total < 0) continue;
+          costUpdates['deepseek:' + day.date] = day.total;
+        }
+        costCoverage[key] = cutoff || 'FULL';
+        costMonthsFetched++;
+      } catch (_) {
+        costMonthsFailed.push(key);
+      }
+      if (onProgress) onProgress({ stage: 'deepseek', detail: key + ' 费用' });
+      await sleep(MONTH_GAP_MS);
+    }
     if (!trusted) {
       let daily = null;
       try {
@@ -117,7 +147,7 @@ async function syncDeepSeekHistory(options) {
         } else {
           emptyStreak = 0;
           days.forEach((d) => {
-            usageDaily['deepseek:' + d.date] = {
+            updates['deepseek:' + d.date] = {
               input: 0,
               cached: Math.round(Number(d.cacheHit) || 0),
               output: 0,
@@ -143,138 +173,75 @@ async function syncDeepSeekHistory(options) {
     }
   }
 
-  // 逐键合并写:本地 usageDaily 是同步开始时的快照,跨多月 await 期间 dsh 等
-  // 其他 provider 可能已提交新键(如 ingest push),整体覆盖会把它们静默抹掉。
-  // 先收集本地 deepseek 行,再重新读最新对象做浅拷贝,只以本地结果覆盖
-  // deepseek: 前缀的键(含删除本函数视角下已被清理的 deepseek 键),
-  // 其他 provider 的键保留最新值。浅拷贝而非原地改,兼容 readStore 返回
-  // 活引用的 store 实现(避免写入前的中间态对其他读者可见)。
-  const deepseekRows = {};
-  Object.keys(usageDaily).forEach((k) => {
-    if (k.indexOf('deepseek:') === 0) deepseekRows[k] = usageDaily[k];
-  });
-  const mergedDaily = Object.assign({}, readStore('usageDaily') || {});
-  Object.keys(mergedDaily).forEach((k) => {
-    if (k.indexOf('deepseek:') === 0) delete mergedDaily[k];
-  });
-  Object.keys(deepseekRows).forEach((k) => {
-    mergedDaily[k] = deepseekRows[k];
-  });
-  writeStore('usageDaily', mergedDaily);
-  writeStore(SYNCED_MONTHS_KEY, Array.from(syncedMonths));
-  writeStore(EMPTY_MONTHS_KEY, Array.from(emptyMonths));
-  writeStore(COVERAGE_KEY, coverage);
-  return { monthsFetched, monthsFailed, earliestDate };
+  // 历史请求跨多个 await。仅提交本轮抓到且未被并发轮询或清理改动的日期。
+  if (retentionStartDay(readStore('data.historyDays'), current.getTime()) !== cutoff) {
+    throw Object.assign(new Error('同步期间保留天数已变更，请重新同步'), { code: 'RETENTION_CHANGED' });
+  }
+  const changes = {
+    [SYNCED_MONTHS_KEY]: Array.from(syncedMonths),
+    [EMPTY_MONTHS_KEY]: Array.from(emptyMonths),
+    [COVERAGE_KEY]: coverage
+  };
+  function mergeUnchanged(storeKey, original, rows) {
+    const currentRows = { ...readStore(storeKey) };
+    for (const [key, row] of Object.entries(rows)) {
+      if (isDeepStrictEqual(original[key], currentRows[key]) && !isDeepStrictEqual(row, currentRows[key])) {
+        currentRows[key] = row;
+        changes[storeKey] = currentRows;
+      }
+    }
+  }
+  mergeUnchanged('usageDaily', usageDaily, updates);
+  if (fetchCosts) {
+    changes[COST_COVERAGE_KEY] = costCoverage;
+    mergeUnchanged('usageDailyCost', existingCosts, costUpdates);
+  }
+  if (options.store) commitLogState(options.store, changes);
+  else for (const [key, value] of Object.entries(changes)) writeStore(key, value);
+  const result = { monthsFetched, monthsFailed, earliestDate };
+  if (fetchCosts) Object.assign(result, { costMonthsFetched, costMonthsFailed });
+  return result;
 }
 
-// 全量重扫本机日志:先删该 provider 的 usageDaily 键并清游标(增量合并会重复累加,
-// 必须先行清除,先例见 src/main/providers/kimi/locallog.js 的 MIGRATION_KEY 流程),
-// 再循环调用 readLocalLog 直到 batch.complete === true(scanFileBatch 单轮有 4MB 预算,全量需多轮)。
-// 事务性:清空前深拷贝匹配的 provider 行与游标;任何失败都还原二者后重抛。
+// 生产入口只在临时存储上重扫。读取设置时透传，扫描中不暴露部分结果。
 async function rescanLocalLogs(options) {
-  const providerId = options.providerId;
-  const readLocalLog = options.readLocalLog;
-  const readStore = options.readStore;
-  const writeStore = options.writeStore;
-  const deleteStore = options.deleteStore;
-  const onProgress = options.onProgress || null;
-  const maxPasses = options.maxPasses || MAX_SCAN_PASSES;
-
-  const prefix = providerId + ':';
+  const { store, providerId, readLocalLog } = options;
+  const historyDays = store.get('data.historyDays');
   const cursorKey = 'localLogCursors.' + providerId;
-
-  function cloneValue(value) {
-    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+  const staged = { usageDaily: {}, usageDailyCost: {}, [cursorKey]: {} };
+  if (providerId === 'dsh') staged[DSH_COVERAGE] = forLocalRebuild(store.get(DSH_COVERAGE));
+  const shadow = {
+    get(key) { return Object.hasOwn(staged, key) ? staged[key] : store.get(key); },
+    set(key, value) {
+      if (typeof key === 'object') Object.assign(staged, key);
+      else staged[key] = value;
+    },
+    delete(key) { delete staged[key]; }
+  };
+  const result = await scanLocalLogIncremental({
+    ...options, readLocalLog: () => readLocalLog(shadow), rebuilding: true
+  });
+  if (historyDays !== store.get('data.historyDays')) {
+    throw Object.assign(new Error('同步期间保留天数已变更，请重新同步'), { code: 'RETENTION_CHANGED' });
   }
-
-  const usageDaily = readStore('usageDaily') || {};
-  const backupRows = {};
-  Object.keys(usageDaily).forEach((k) => {
-    if (k.indexOf(prefix) === 0) backupRows[k] = cloneValue(usageDaily[k]);
-  });
-  const backupCursor = cloneValue(readStore(cursorKey));
-  const usageDailyCost = readStore('usageDailyCost') || {};
-  const backupCostRows = {};
-  Object.keys(usageDailyCost).forEach((k) => {
-    if (k.indexOf(prefix) === 0) backupCostRows[k] = cloneValue(usageDailyCost[k]);
-  });
-
-  let passes = 0;
-  let records = 0;
-  let bytesRead = 0;
-  let complete = false;
-
-  try {
-    const clearedDaily = cloneValue(usageDaily);
-    Object.keys(clearedDaily).forEach((k) => {
-      if (k.indexOf(prefix) === 0) delete clearedDaily[k];
-    });
-    writeStore('usageDaily', clearedDaily);
-    const clearedCost = cloneValue(usageDailyCost);
-    Object.keys(clearedCost).forEach((k) => {
-      if (k.indexOf(prefix) === 0) delete clearedCost[k];
-    });
-    writeStore('usageDailyCost', clearedCost);
-    writeStore(cursorKey, {});
-
-    while (passes < maxPasses) {
-      const batch = await readLocalLog();
-      passes++;
-      const batchRecords = Array.isArray(batch) ? batch : (batch && batch.records) || [];
-      records += batchRecords.length;
-      bytesRead += Array.isArray(batch) ? 0 : (Number(batch && batch.bytesRead) || 0);
-      complete = !Array.isArray(batch) && !!(batch && batch.complete);
-      if (onProgress) onProgress({ stage: providerId, detail: 'pass ' + passes + ', +' + batchRecords.length });
-      if (complete) break;
-    }
-
-    if (!complete) {
-      const error = new Error(`Local log rescan incomplete for ${providerId}`);
-      error.code = 'LOCAL_LOG_RESCAN_INCOMPLETE';
-      error.providerId = providerId;
-      error.passes = passes;
-      error.bytesRead = bytesRead;
-      throw error;
-    }
-  } catch (error) {
-    const current = cloneValue(readStore('usageDaily') || {});
-    Object.keys(current).forEach((k) => {
-      if (k.indexOf(prefix) === 0) delete current[k];
-    });
-    Object.keys(backupRows).forEach((k) => {
-      current[k] = backupRows[k];
-    });
-    writeStore('usageDaily', current);
-    const currentCost = cloneValue(readStore('usageDailyCost') || {});
-    Object.keys(currentCost).forEach((k) => {
-      if (k.indexOf(prefix) === 0) delete currentCost[k];
-    });
-    Object.keys(backupCostRows).forEach((k) => {
-      currentCost[k] = backupCostRows[k];
-    });
-    writeStore('usageDailyCost', currentCost);
-    if (backupCursor !== undefined) {
-      writeStore(cursorKey, backupCursor);
-    } else if (typeof deleteStore === 'function') {
-      deleteStore(cursorKey);
-    } else {
-      writeStore(cursorKey, undefined);
-    }
-    throw error;
+  const previousCursors = structuredClone(store.get(cursorKey) || {});
+  if (options.normalizeCursors) options.normalizeCursors(previousCursors);
+  assertCursorCoverage(providerId, previousCursors, staged[cursorKey], { legacyOffsets: options.legacyOffsets });
+  const changes = { [cursorKey]: staged[cursorKey] };
+  for (const key of ['usageDaily', 'usageDailyCost']) {
+    const current = store.get(key) || {};
+    assertDayCoverage(providerId, current, staged[key]);
+    if (key === 'usageDaily' && options.validateDaily) options.validateDaily(current, staged[key]);
+    const rows = Object.entries(staged[key]).filter(([id]) => id.startsWith(providerId + ':'));
+    if (rows.length) changes[key] = { ...current, ...Object.fromEntries(rows) };
   }
-
-  const after = readStore('usageDaily') || {};
-  const dayRe = new RegExp('^' + providerId + ':(\\d{4}-\\d{2}-\\d{2})$');
-  let daysRebuilt = 0;
-  let earliestDate = null;
-  Object.keys(after).forEach((k) => {
-    const m = dayRe.exec(k);
-    if (m) {
-      daysRebuilt++;
-      if (!earliestDate || m[1] < earliestDate) earliestDate = m[1];
-    }
-  });
-  return { daysRebuilt, earliestDate, passes, records, bytesRead };
+  if (providerId === 'dsh') changes[DSH_COVERAGE] = staged[DSH_COVERAGE];
+  const migration = 'localLogMigrations.kimiTotalIncludesCached';
+  if (providerId === 'kimi' && staged[migration]) changes[migration] = true;
+  commitLogState(store, changes);
+  const dates = Object.keys(staged.usageDaily).filter(key => key.startsWith(providerId + ':'))
+    .map(key => key.slice(providerId.length + 1)).sort();
+  return { daysRebuilt: dates.length, earliestDate: dates[0] || null, ...result };
 }
 
 // 增量补扫:不清空旧聚合、失败也不回滚已有数据,只把游标之后的新记录分批追加进去。
@@ -296,7 +263,7 @@ async function scanLocalLogIncremental(options) {
     records += batchRecords.length;
     bytesRead += Array.isArray(batch) ? 0 : (Number(batch && batch.bytesRead) || 0);
     complete = !Array.isArray(batch) && !!(batch && batch.complete);
-    if (onProgress) onProgress({ stage: providerId, detail: 'incremental pass ' + passes + ', +' + batchRecords.length });
+    if (onProgress) onProgress({ stage: providerId, detail: (options.rebuilding ? 'pass ' : 'incremental pass ') + passes + ', +' + batchRecords.length });
     if (complete) break;
   }
 

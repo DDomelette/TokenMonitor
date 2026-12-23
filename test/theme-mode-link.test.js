@@ -46,8 +46,9 @@ test('settings window schedules the linked writes from the theme-mode select', (
 test('settings window page loads the theme-mode-link module before settings-window.js', () => {
   const html = fs.readFileSync(path.join(root, 'src/renderer/settings-window.html'), 'utf8');
 
-  assert.match(
-    html,
-    /<script src="js\/theme-mode-link\.js"><\/script>\s*<script src="js\/settings-window\.js"><\/script>/
-  );
+  const entry = html.indexOf('src="js/settings-window.js"');
+  for (const moduleName of ['theme-mode-link', 'settings-history', 'settings-connections']) {
+    const index = html.indexOf('src="js/' + moduleName + '.js"');
+    assert.ok(index >= 0 && index < entry, moduleName);
+  }
 });

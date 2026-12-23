@@ -27,8 +27,7 @@ function harness(flush) {
     buildSessionSection: () => '',
     buildPanel: () => '',
     syncProxyControls() {},
-    mcpConnection: { load() {} },
-    ingestConnection: { load() {} },
+    connections: { mcp: { load() {} }, ingest: { load() {} } },
     updateSessionSection() {},
     applyInitialTheme() {}
   };

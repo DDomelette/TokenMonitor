@@ -4,14 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.resolve(__dirname, '../src/renderer/js/settings-window.js'), 'utf8');
+const source = fs.readFileSync(path.resolve(__dirname, '../src/renderer/js/settings-history.js'), 'utf8');
 
 // 只加载同步提示相关函数，在最小 DOM 桩上验证用户实际看到的文案。
 function loadSubmitHarness(invoke) {
-  const start = source.indexOf('  function showHistorySyncProgress');
-  assert.ok(start >= 0, 'history sync UI block exists');
-  const end = source.indexOf('  function createConnectionControls', start);
-  assert.ok(end > start, 'history sync block is bounded');
   const elements = {
     historySyncBtn: { disabled: false, textContent: '同步历史数据' },
     historySyncProgress: { textContent: '', hidden: true },
@@ -29,8 +25,8 @@ function loadSubmitHarness(invoke) {
     }
   };
   vm.createContext(context);
-  vm.runInContext(source.slice(start, end), context);
-  return { context, elements };
+  vm.runInContext(source, context);
+  return { context: context.window.SettingsHistory, elements };
 }
 
 async function flush() {
@@ -99,4 +95,24 @@ test('未知同步失败保留通用兜底提示', async () => {
   context.submitHistorySync();
   await flush();
   assert.equal(elements.historySyncProgress.textContent, '同步失败,请稍后重试。');
+});
+
+test('同步结果区分费用失败月份和 Harness 推送，保存保留天数失败可以重试', async () => {
+  let calls = 0;
+  const { context, elements } = loadSubmitHarness(async () => {
+    if (calls++) throw new Error('disk full');
+    return {
+      deepseek: { monthsFetched: 3, costMonthsFetched: 2, costMonthsFailed: ['2026-03'] },
+      dsh: { skipped: true, reason: 'push' },
+      retentionHint: { historyDays: 7, suggestedDays: 21, earliestDate: '2026-03-01' }
+    };
+  });
+  context.submitHistorySync();
+  await flush();
+  assert.match(elements.historySyncResult.textContent, /费用已同步 2 个月，失败月份为 2026-03/);
+  assert.match(elements.historySyncResult.textContent, /Harness 正在接收推送/);
+  await elements.historySyncRetentionBtn.onclick();
+  assert.equal(elements.historySyncRetentionBtn.disabled, false);
+  assert.equal(elements.historySyncRetentionBtn.hidden, false);
+  assert.match(elements.historySyncProgress.textContent, /保存失败/);
 });

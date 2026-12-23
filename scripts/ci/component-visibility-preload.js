@@ -1,6 +1,7 @@
 const { contextBridge } = require('electron');
 
 const listeners = new Map();
+let settingsReads = 0;
 let settings = {
   components: {
     quotaCodex: false,
@@ -16,7 +17,7 @@ let settings = {
   },
   layout: null,
   componentOrder: ['token-line', 'cost-line'],
-  window: { layoutLocked: true }
+  window: { layoutLocked: true, miniMode: true }
 };
 
 function emit(channel, payload) {
@@ -27,15 +28,17 @@ function emit(channel, payload) {
 
 contextBridge.exposeInMainWorld('api', {
   invoke(channel) {
-    if (channel === 'get:settings') return Promise.resolve(settings);
+    if (channel === 'get:settings') {
+      settingsReads++;
+      return Promise.resolve(settings);
+    }
+    if (channel === 'get:token-speed') return Promise.resolve({ enabled: true, providers: [], series: {} });
     if (channel === 'get:providers') return Promise.resolve([]);
     if (channel === 'get:dashboard') {
       return Promise.resolve({
         providerId: 'deepseek',
         balance: null,
         stats: { cost: null, token: null, costDaily: [], tokenDaily: [] },
-        curveToken: [],
-        curveCost: [],
         proxyStatus: { running: false, port: 0, error: null }
       });
     }
@@ -60,6 +63,7 @@ contextBridge.exposeInMainWorld('api', {
       if (callbacks) callbacks.delete(callback);
     };
   },
+  __settingsReads() { return settingsReads; },
   __emitSettings(nextSettings) {
     settings = nextSettings;
     emit('settings:loaded', settings);

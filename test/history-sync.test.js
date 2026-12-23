@@ -8,7 +8,7 @@ function makeStore(seed) {
 }
 const noopSleep = async () => {};
 
-test('rescan failure deletes a cursor that did not exist before the transaction', async () => {
+test('rescan failure never publishes a new cursor', async () => {
   const store = makeStore({
     usageDaily: {
       'kimi:2026-06-17': { input: 1, cached: 0, output: 1, total: 2 }
@@ -18,13 +18,11 @@ test('rescan failure deletes a cursor that did not exist before the transaction'
   await assert.rejects(
     rescanLocalLogs({
       providerId: 'kimi',
-      readLocalLog: async () => {
-        store.set('localLogCursors.kimi', { generated: { offset: 99 } });
+      readLocalLog: async (shadow) => {
+        shadow.set('localLogCursors.kimi', { generated: { offset: 99 } });
         throw Object.assign(new Error('read failed'), { code: 'EIO' });
       },
-      readStore: store.get,
-      writeStore: store.set,
-      deleteStore: (key) => { delete store.data[key]; }
+      store
     }),
     (error) => error && error.code === 'EIO'
   );
@@ -358,21 +356,23 @@ test('重扫:清该 provider 前缀键与游标,循环扫描直到无新增,覆�
     'localLogCursors.codex': { '/x/rollout-a.jsonl': { offset: 123, mtimeMs: 1 } }
   });
   let pass = 0;
-  const readLocalLog = async () => {
+  const readLocalLog = async (shadow) => {
     pass++;
     if (pass === 1) {
-      store.data.usageDaily['codex:2026-06-17'] = { input: 10, cached: 0, output: 40, total: 50 };
-      store.data.usageDaily['codex:2026-06-18'] = { input: 1, cached: 0, output: 1, total: 2 };
+      assert.deepEqual(shadow.get('localLogCursors.codex'), {});
+      shadow.set('localLogCursors.codex', { '/x/rollout-a.jsonl': { offset: 128 } });
+      shadow.get('usageDaily')['codex:2026-06-17'] = { input: 10, cached: 0, output: 40, total: 50 };
+      shadow.get('usageDaily')['codex:2026-06-18'] = { input: 1, cached: 0, output: 1, total: 2 };
       return { records: [{}, {}], complete: false, bytesRead: 128 };
     }
     return { records: [], complete: true, bytesRead: 0 };
   };
   const r = await rescanLocalLogs({
-    providerId: 'codex', readLocalLog, readStore: store.get, writeStore: store.set
+    providerId: 'codex', readLocalLog, store
   });
   assert.equal(store.data.usageDaily['codex:2026-06-17'].total, 50);
   assert.equal(store.data.usageDaily['kimi:2026-06-17'].total, 5);
-  assert.deepEqual(store.data['localLogCursors.codex'], {});
+  assert.equal(store.get('localLogCursors.codex')['/x/rollout-a.jsonl'].offset, 128);
   assert.equal(r.daysRebuilt, 2);
   assert.equal(r.earliestDate, '2026-06-17');
   assert.equal(r.passes, 2);
@@ -384,7 +384,7 @@ test('重扫:日志为空时 daysRebuilt=0,不视为错误', async () => {
   const store = makeStore({});
   const readLocalLog = async () => ({ records: [], complete: true, bytesRead: 0 });
   const r = await rescanLocalLogs({
-    providerId: 'kimi', readLocalLog, readStore: store.get, writeStore: store.set
+    providerId: 'kimi', readLocalLog, store
   });
   assert.equal(r.daysRebuilt, 0);
   assert.equal(r.earliestDate, null);
@@ -402,8 +402,7 @@ test('rescan continues through empty incomplete batches', async () => {
   const result = await rescanLocalLogs({
     providerId: 'codex',
     readLocalLog: async () => batches.shift(),
-    readStore: store.get,
-    writeStore: store.set
+    store
   });
   assert.equal(result.passes, 3);
   assert.equal(result.records, 1);
@@ -424,8 +423,7 @@ test('rescan 耗尽 maxPasses 时抛 LOCAL_LOG_RESCAN_INCOMPLETE 并还原 provi
     rescanLocalLogs({
       providerId: 'codex',
       readLocalLog,
-      readStore: store.get,
-      writeStore: store.set,
+      store,
       maxPasses: 2
     }),
     (error) => {
@@ -445,13 +443,13 @@ test('rescan 耗尽 maxPasses 时抛 LOCAL_LOG_RESCAN_INCOMPLETE 并还原 provi
 test('重扫:只有遇到 complete 批次才停止,累计 passes 与 bytesRead', async () => {
   const store = makeStore({ usageDaily: {} });
   let calls = 0;
-  const readLocalLog = async () => {
+  const readLocalLog = async (shadow) => {
     calls += 1;
     if (calls < 202) return { records: [], complete: false, bytesRead: 100 };
     return { records: [], complete: true, bytesRead: 10 };
   };
   const r = await rescanLocalLogs({
-    providerId: 'codex', readLocalLog, readStore: store.get, writeStore: store.set
+    providerId: 'codex', readLocalLog, store
   });
   assert.equal(calls, 202);
   assert.equal(r.passes, 202);
@@ -468,16 +466,17 @@ test('重扫:达到 pass 上限仍未 complete 时报 LOCAL_LOG_RESCAN_INCOMPLET
     'localLogCursors.codex': { '/x/rollout-a.jsonl': { offset: 123, mtimeMs: 1 } }
   });
   let pass = 0;
-  const readLocalLog = async () => {
+  const readLocalLog = async (shadow) => {
     pass += 1;
     // 模拟部分扫描已经写入了 codex 行与游标
-    store.data.usageDaily['codex:2026-06-18'] = { input: 1, cached: 0, output: 1, total: 2 };
-    store.data['localLogCursors.codex'] = { '/x/rollout-a.jsonl': { offset: 999, mtimeMs: 9 } };
+    shadow.get('usageDaily')['codex:2026-06-18'] = { input: 1, cached: 0, output: 1, total: 2 };
+    shadow.set('localLogCursors.codex', { '/x/rollout-a.jsonl': { offset: 999, mtimeMs: 9 } });
+    assert.equal(store.get('localLogCursors.codex')['/x/rollout-a.jsonl'].offset, 123);
     return { records: [{}], complete: false, bytesRead: 64 };
   };
   await assert.rejects(
     rescanLocalLogs({
-      providerId: 'codex', readLocalLog, readStore: store.get, writeStore: store.set, maxPasses: 2
+      providerId: 'codex', readLocalLog, store, maxPasses: 2
     }),
     (error) => {
       assert.equal(error.code, 'LOCAL_LOG_RESCAN_INCOMPLETE');
@@ -495,7 +494,7 @@ test('重扫:达到 pass 上限仍未 complete 时报 LOCAL_LOG_RESCAN_INCOMPLET
   assert.equal(pass, 2);
 });
 
-test('重扫:清空游标写入失败时恢复原 provider 行与游标', async () => {
+test('重扫:提交游标写入失败时恢复原 provider 行与游标', async () => {
   const store = makeStore({
     usageDaily: {
       'codex:2026-06-17': { input: 10, cached: 5, output: 2, total: 12 },
@@ -515,9 +514,12 @@ test('重扫:清空游标写入失败时恢复原 provider 行与游标', async 
   await assert.rejects(
     rescanLocalLogs({
       providerId: 'codex',
-      readLocalLog: async () => ({ records: [], complete: true, bytesRead: 0 }),
-      readStore: store.get,
-      writeStore
+      readLocalLog: async (shadow) => {
+        shadow.set('usageDaily', { 'codex:2026-06-17': { total: 14 } });
+        shadow.set('localLogCursors.codex', { '/x/rollout-a.jsonl': { offset: 128 } });
+        return { records: [{}], complete: true, bytesRead: 128 };
+      },
+      store: { get: store.get, set: writeStore }
     }),
     /disk write failed/
   );
@@ -563,4 +565,61 @@ test('sync 进行中其他 provider 提交的新键不被整体写覆盖(逐键�
     input: 3, cached: 1, output: 2, total: 6
   });
   assert.equal(store.data.usageDaily['deepseek:2026-08-01'].total, 100);
+});
+
+test('北京跨月同步只写未被并发更新的日期', async () => {
+  const key = 'deepseek:2026-03-01';
+  const store = makeStore({ usageDaily: { [key]: { total: 10 } }, 'data.historyDays': 7 });
+  const calls = [];
+  await syncDeepSeekHistory({
+    now: '2026-02-28T16:30:00Z', readStore: store.get, writeStore: store.set, sleep: noopSleep,
+    fetchMonth: async (year, month) => {
+      calls.push(month);
+      if (month === 3) return [{ date: '2026-03-01', total: 10 }];
+      store.data.usageDaily[key].total = 99;
+      return [{ date: '2026-02-28', total: 3 }];
+    }
+  });
+  assert.deepEqual(calls, [3, 2]);
+  assert.equal(store.get('usageDaily')[key].total, 99);
+  assert.equal(store.get('usageDaily')['deepseek:2026-02-28'].total, 3);
+});
+
+for (const providerId of ['kimi', 'dsh', 'codex']) {
+  test(providerId + ' 缺失来源时不能用空扫描覆盖有效历史', async () => {
+    const key = providerId + ':2026-02-28';
+    const store = makeStore({ usageDaily: { [key]: { total: 44 } } });
+    await assert.rejects(rescanLocalLogs({
+      providerId, store, readLocalLog: async () => ({ records: [], complete: true })
+    }), { code: 'LOCAL_LOG_SOURCE_INCOMPLETE' });
+    assert.deepEqual(store.data, { usageDaily: { [key]: { total: 44 } } });
+  });
+}
+
+test('cost gaps retry independently and a concurrent poll keeps its newer value', async () => {
+  const store = makeStore({ 'data.historyDays': 30 });
+  const opts = {
+    now: '2026-03-01T08:00:00Z', sleep: noopSleep,
+    readStore: store.get, writeStore: store.set, fetchMonth: async () => [],
+    fetchCostMonth: async (year, month) => {
+      if (month === 2) throw new Error('offline');
+      if (month === 1) store.set('usageDailyCost', { 'deepseek:2026-03-01': 88 });
+      return [{ date: month === 1 ? '2026-01-31' : '2026-03-01', total: 2 }];
+    }
+  };
+  const first = await syncDeepSeekHistory(opts);
+  assert.deepEqual(first.costMonthsFailed, ['2026-02']);
+  assert.deepEqual(store.get('usageDailyCost'), { 'deepseek:2026-03-01': 88, 'deepseek:2026-01-31': 2 });
+  const attempts = [];
+  await syncDeepSeekHistory({ ...opts, fetchCostMonth: async (y, m) => { attempts.push(m); return []; } });
+  assert.deepEqual(attempts, [3, 2]);
+});
+
+test('changing the retention window mid-sync prevents restoring just-pruned days', async () => {
+  const store = makeStore({ 'data.historyDays': 90 });
+  await assert.rejects(syncDeepSeekHistory({
+    now: '2026-03-01T08:00:00Z', sleep: noopSleep, readStore: store.get, writeStore: store.set,
+    fetchMonth: async () => { store.set('data.historyDays', 7); return [{ date: '2026-01-01', total: 8 }]; }
+  }), { code: 'RETENTION_CHANGED' });
+  assert.equal(store.get('usageDaily'), undefined);
 });

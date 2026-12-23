@@ -2,6 +2,7 @@
 // 相同内容的响应保留旧引用且不通知,避免后台轮询触发无意义的图表重绘。
 export function createQueryCache(load, options = {}) {
   const entries = new Map();
+  const maxInactive = Number.isInteger(options.maxInactive) ? Math.max(0, options.maxInactive) : 8;
   const retryDelays = Array.isArray(options.retryDelays)
     ? options.retryDelays.filter((delay) => Number.isFinite(delay) && delay >= 0)
     : [1000, 5000, 15000];
@@ -58,8 +59,19 @@ export function createQueryCache(load, options = {}) {
     entry.retryTimer = null;
   }
 
-  function release(entry) {
-    if (!hasConsumers(entry)) cancelRetry(entry);
+  // 按最后一次释放的顺序回收旧日期和筛选组合，活跃订阅及在途请求不参与淘汰。
+  function release(key, entry) {
+    if (hasConsumers(entry) || entries.get(key) !== entry) return;
+    cancelRetry(entry);
+    if (entry.pending) return;
+    entries.delete(key);
+    entries.set(key, entry);
+    if (entries.size <= maxInactive) return;
+    const idle = [];
+    entries.forEach((item, id) => {
+      if (!item.pending && !hasConsumers(item)) idle.push(id);
+    });
+    for (let i = 0; i < idle.length - maxInactive; i++) entries.delete(idle[i]);
   }
 
   function scheduleRetry(entry, key) {
@@ -101,10 +113,12 @@ export function createQueryCache(load, options = {}) {
       entry.pending = null;
       if (revision !== entry.revision) {
         if (hasConsumers(entry)) request(key);
+        else release(key, entry);
         return;
       }
       publishState(entry);
       if (failed) scheduleRetry(entry, key);
+      release(key, entry);
     });
     publishState(entry);
     return entry.pending;
@@ -128,7 +142,7 @@ export function createQueryCache(load, options = {}) {
       request(key);
       return () => {
         entry.listeners.delete(listener);
-        release(entry);
+        release(key, entry);
       };
     },
     subscribeState(key, listener) {
@@ -137,7 +151,7 @@ export function createQueryCache(load, options = {}) {
       request(key);
       return () => {
         entry.stateListeners.delete(listener);
-        release(entry);
+        release(key, entry);
       };
     },
     invalidate(matches = () => true) {

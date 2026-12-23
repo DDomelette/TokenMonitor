@@ -9,11 +9,11 @@ const ipc = fs.readFileSync(path.join(root, 'src/main/ipc.js'), 'utf8');
 const scheduler = fs.readFileSync(path.join(root, 'src/main/core/scheduler.js'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'renderer/src/App.jsx'), 'utf8');
 const preload = fs.readFileSync(path.join(root, 'src/preload/preload.js'), 'utf8');
-const stylesCss = fs.readFileSync(path.join(root, 'renderer/src/styles.css'), 'utf8');
+const stylesCss = require('./helpers/renderer-source.cjs').styles();
 
 test('expired session marks authStatus expired and surfaces the relogin error', () => {
   assert.match(scheduler, /const auth = isAuthError\(error\)/);
-  assert.match(scheduler, /if \(auth && st\.authStatus !== 'expired'\) \{\s*st\.authStatus = 'expired';/);
+  assert.match(scheduler, /if \(auth && !independentBalance\(provider, channel\) && st\.authStatus !== 'expired'\) \{\s*st\.authStatus = 'expired';/);
   assert.match(main, /会话已过期，请重新登录/);
 });
 
@@ -22,9 +22,9 @@ test('session expiry detection matches real unauthorized errors', () => {
 });
 
 test('expiry is not auto-reopened; protected success drives provider auth recovery', () => {
-  assert.match(scheduler, /if \(auth && st\.authStatus !== 'expired'\)/);
+  assert.match(scheduler, /if \(auth && !independentBalance\(provider, channel\) && st\.authStatus !== 'expired'\)/);
   assert.match(scheduler, /st\.authStatus = 'expired'/);
-  assert.match(scheduler, /if \(st\.authStatus !== 'ok'\)/);
+  assert.match(scheduler, /if \(!independentBalance\(provider, channel\) && st\.authStatus !== 'ok'\)/);
   assert.match(scheduler, /st\.authStatus = 'ok'/);
   assert.doesNotMatch(main, /sessionReopenPending/);
 });

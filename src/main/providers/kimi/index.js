@@ -1,4 +1,5 @@
 // Kimi Provider 适配器(accountQuota 通道 + localLog 通道)。
+const { resolveKimiSources, relocateCursors } = require('./log-roots');
 const { fetchQuota } = require('./quota');
 const { readCred, isExpired } = require('./auth');
 const { readWebTokens } = require('./web-session');
@@ -27,6 +28,10 @@ module.exports = {
 
   localLogRoots(ctx) {
     return resolveKimiLogRoots(ctx && ctx.store);
+  },
+
+  normalizeCursors(ctx, cursors) {
+    relocateCursors(cursors, resolveKimiSources(ctx.store).desktop);
   },
 
   readLocalLog

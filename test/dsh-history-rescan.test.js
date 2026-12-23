@@ -49,8 +49,8 @@ test('rescanLocalLogs clears and rebuilds dsh usageDaily AND usageDailyCost tran
     lastEventFingerprint: 'sha256:stale-end-of-file'
   };
   const store = makeStore({
-    usageDaily: { 'dsh:2026-08-13': { input: 1, cached: 0, output: 1, total: 2 } },
-    usageDailyCost: { 'dsh:2026-08-13': 0.004 },
+    usageDaily: { 'dsh:2026-08-14': { input: 1, cached: 0, output: 1, total: 2 } },
+    usageDailyCost: { 'dsh:2026-08-14': 0.004 },
     localLogCursors_dsh: { [dayPath]: staleCursor },
     root,
     historyDays: 30
@@ -58,17 +58,15 @@ test('rescanLocalLogs clears and rebuilds dsh usageDaily AND usageDailyCost tran
 
   const result = await rescanLocalLogs({
     providerId: 'dsh',
-    readLocalLog: () => dshProvider.readLocalLog({ store }, { retainAll: true, nowMs: Date.UTC(2026, 7, 14, 4, 0, 0) }),
-    readStore: (k) => store.get(k),
-    writeStore: (k, v) => store.set(k, v),
-    deleteStore: (k) => store.delete(k)
+    readLocalLog: (shadow) => dshProvider.readLocalLog({ store: shadow }, { retainAll: true, nowMs: Date.UTC(2026, 7, 14, 4, 0, 0) }),
+    store
   });
 
   assert.equal(result.daysRebuilt, 1);
   const daily = store.get('usageDaily');
   assert.equal(daily['dsh:2026-08-14'].input, 1500);
   const cost = store.get('usageDailyCost');
-  assert.equal(cost['dsh:2026-08-13'], undefined);
+  assert.notEqual(cost['dsh:2026-08-14'], 0.004);
   assert.ok(cost['dsh:2026-08-14'] > 0);
   const cursors = store.get('localLogCursors.dsh');
   assert.equal(cursors[dayPath].offset, fs.statSync(dayPath).size);
@@ -85,9 +83,7 @@ test('rescanLocalLogs restores usageDailyCost when the scan fails', async () => 
   await assert.rejects(rescanLocalLogs({
     providerId: 'dsh',
     readLocalLog: async () => { throw new Error('boom'); },
-    readStore: (k) => store.get(k),
-    writeStore: (k, v) => store.set(k, v),
-    deleteStore: (k) => store.delete(k)
+    store
   }), /boom/);
   assert.deepEqual(store.get('usageDailyCost'), { 'dsh:2026-08-13': 0.004 });
   assert.deepEqual(store.get('usageDaily'), { 'dsh:2026-08-13': { input: 1, cached: 0, output: 1, total: 2 } });

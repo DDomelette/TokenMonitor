@@ -24,8 +24,8 @@ test('settings definitions declare mcp.enabled toggle and mcpServer info block',
 });
 
 test('settings window renders mcpServer block with copy and rotate actions', () => {
-  const win = read('src/renderer/js/settings-window.js');
-  assert.match(win, /mcpServer/);
+  const win = read('src/renderer/js/settings-connections.js');
+  assert.match(read('src/renderer/js/settings-window.js'), /mcpServer/);
   assert.match(win, /mcp:getConnectionInfo/);
   assert.match(win, /mcp:rotateToken/);
   assert.match(win, /clipboard/);
@@ -48,7 +48,7 @@ test('ingest IPC channels are whitelisted in preload and handled in ipc', () => 
 
 test('settings page declares DSH collection mode and ingest connection info', () => {
   const defs = read('src/renderer/js/settings-definitions.js');
-  const win = read('src/renderer/js/settings-window.js');
+  const win = read('src/renderer/js/settings-connections.js');
   assert.match(defs, /key: 'providers\.dsh\.collectionMode', type: 'select'/);
   assert.match(defs, /type: 'ingestServer'/);
   assert.match(win, /ingest:getConnectionInfo/);

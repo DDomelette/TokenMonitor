@@ -56,10 +56,7 @@ test('saving rendered nodes preserves geometry for hidden or unavailable modules
 });
 
 test('Dashboard subscribes to settings and filters GridStack nodes by visible IDs', () => {
-  const dashboardSource = fs.readFileSync(
-    path.resolve(__dirname, '../renderer/src/components/Dashboard.jsx'),
-    'utf8'
-  );
+  const dashboardSource = require('./helpers/renderer-source.cjs').dashboard();
 
   assert.match(dashboardSource, /visibleComponentIds/);
   assert.match(dashboardSource, /mergeLayoutItems/);

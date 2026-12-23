@@ -12,6 +12,18 @@ export default function CustomSelect({ value, options, onChange, ariaLabel, comp
   const rootRef = useRef(null);
   const menuRef = useRef(null);
 
+  useEffect(() => {
+    if (open) {
+      const menu = menuRef.current;
+      const selected = menu?.querySelector('[aria-selected="true"]') || menu?.firstElementChild;
+      selected?.focus();
+    }
+  }, [open]);
+
+  function focusTrigger() {
+    rootRef.current?.querySelector('button')?.focus({ preventScroll: true });
+  }
+
   // 打开时监听外部点击/Escape/滚动/窗口变化收起
   useEffect(() => {
     if (!open) return undefined;
@@ -22,18 +34,24 @@ export default function CustomSelect({ value, options, onChange, ariaLabel, comp
       if (!inTrigger && !inMenu) close();
     };
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') close();
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        close();
+        focusTrigger();
+      }
+    };
+    const onScroll = (e) => {
+      if (e.target !== menuRef.current) close();
     };
     document.addEventListener('mousedown', onDocMouseDown);
     document.addEventListener('keydown', onKeyDown);
     // 菜单是 fixed 定位,触发器随滚动/缩放移动后菜单会脱节,直接收起
     window.addEventListener('resize', close);
-    window.addEventListener('scroll', close, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('mousedown', onDocMouseDown);
       document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', close);
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open]);
 
@@ -49,6 +67,7 @@ export default function CustomSelect({ value, options, onChange, ariaLabel, comp
       setMenuPos({
         left: left,
         width: width,
+        maxHeight: Math.max(0, (below ? window.innerHeight - rect.bottom : rect.top) - 8),
         top: below ? rect.bottom + 4 : null,
         bottom: below ? null : window.innerHeight - rect.top + 4,
         below: below
@@ -59,6 +78,7 @@ export default function CustomSelect({ value, options, onChange, ariaLabel, comp
 
   function pick(v) {
     setOpen(false);
+    focusTrigger();
     onChange(v);
   }
 
@@ -70,6 +90,13 @@ export default function CustomSelect({ value, options, onChange, ariaLabel, comp
         className="themed-select-trigger"
         aria-label={ariaLabel}
         aria-expanded={open}
+        aria-haspopup="listbox"
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (!open) toggle();
+          }
+        }}
         onClick={toggle}
       >
         <span className="themed-select-label">
@@ -90,9 +117,28 @@ export default function CustomSelect({ value, options, onChange, ariaLabel, comp
               ref={menuRef}
               className={'themed-select-menu' + (menuPos.below ? '' : ' drop-up')}
               role="listbox"
+              aria-label={ariaLabel}
+              onKeyDown={(event) => {
+                const menu = menuRef.current;
+                const target = event.target;
+                const next = {
+                  ArrowDown: target.nextElementSibling || menu.firstElementChild,
+                  ArrowUp: target.previousElementSibling || menu.lastElementChild,
+                  Home: menu.firstElementChild,
+                  End: menu.lastElementChild
+                }[event.key];
+                if (next) {
+                  event.preventDefault();
+                  next.focus();
+                } else if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  target.click();
+                }
+              }}
               style={{
                 left: menuPos.left,
                 width: menuPos.width,
+                maxHeight: menuPos.maxHeight,
                 top: menuPos.top === null ? 'auto' : menuPos.top,
                 bottom: menuPos.bottom === null ? 'auto' : menuPos.bottom
               }}
@@ -101,6 +147,7 @@ export default function CustomSelect({ value, options, onChange, ariaLabel, comp
                 <div
                   key={v}
                   role="option"
+                  tabIndex={-1}
                   aria-selected={String(v) === String(value)}
                   className={'themed-select-option' + (String(v) === String(value) ? ' selected' : '')}
                   onClick={() => pick(v)}

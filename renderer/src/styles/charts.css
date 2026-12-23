@@ -1,0 +1,351 @@
+/* ======== 统一统计图：共享周期、信息层级与图例 ======== */
+.chart-range-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  margin: -4px 0 10px;
+}
+
+.chart-range-copy,
+.chart-range-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.chart-range-title {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.chart-range-source,
+.chart-range-dates {
+  color: var(--text-secondary);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.chart-range-dates {
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-range-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.chart-range-option {
+  min-height: 25px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 160ms ease-out, background-color 160ms ease-out, box-shadow 160ms ease-out;
+}
+
+.chart-range-option:hover {
+  color: var(--text-primary);
+  background: var(--control-hover);
+}
+
+.chart-range-option.active {
+  color: var(--text-primary);
+  background: var(--bg-card);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.10);
+}
+
+.chart-range-option:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.component-surface.chart-surface {
+  padding: 11px 13px 10px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.usage-chart-frame {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  width: 100%;
+}
+
+.usage-chart-chrome {
+  flex: none;
+  width: 100%;
+  min-width: 0;
+}
+
+.usage-chart-header {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+
+.usage-chart-heading {
+  min-width: 0;
+}
+
+.usage-chart-title {
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 18px;
+  letter-spacing: 0.01em;
+}
+
+.usage-chart-subtitle {
+  margin-top: 1px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.usage-chart-kpi {
+  flex: none;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-chart-value {
+  display: block;
+  color: var(--text-primary);
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 20px;
+  letter-spacing: -0.02em;
+}
+
+.usage-chart-value-label {
+  display: block;
+  margin-top: 1px;
+  color: var(--text-secondary);
+  font-size: 9px;
+  line-height: 12px;
+}
+
+.usage-chart-legend {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 12px;
+  min-height: 15px;
+  max-height: 31px;
+  margin-bottom: 2px;
+  overflow: hidden;
+}
+
+.usage-chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 132px;
+  color: var(--text-secondary);
+  font-size: 9px;
+  line-height: 13px;
+}
+
+.usage-chart-legend-mark {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+
+.usage-chart-legend-mark.line {
+  width: 10px;
+  height: 2px;
+  border-radius: 2px;
+}
+
+.usage-chart-legend-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-chart-body {
+  position: relative;
+  flex: 1;
+  min-height: var(--component-min-body-height, 0px);
+  width: 100%;
+}
+
+.usage-chart-body .chart-container {
+  position: absolute;
+  inset: 0;
+}
+
+.usage-chart-state {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--bg-card) 82%, transparent);
+  color: var(--text-secondary);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.widget-query-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.query-error {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  background: color-mix(in srgb, var(--bg-card) 92%, transparent);
+  color: var(--text-secondary);
+  font-size: 11px;
+  text-align: center;
+}
+
+.query-error-stale {
+  inset: auto 6px 6px;
+  flex-direction: row;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow-card);
+}
+
+.query-retry {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.query-retry:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+@container (max-width: 260px) {
+  .usage-chart-subtitle,
+  .usage-chart-value-label,
+  .usage-chart-legend {
+    display: none;
+  }
+
+  .usage-chart-header {
+    margin-bottom: 1px;
+  }
+
+  .usage-chart-value {
+    font-size: 14px;
+  }
+}
+
+@media (max-width: 640px) {
+  .chart-range-source,
+  .chart-range-dates {
+    display: none;
+  }
+
+  .chart-range-toolbar {
+    gap: 8px;
+  }
+
+  .chart-range-option {
+    padding: 0 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chart-range-option {
+    transition: none;
+  }
+}
+
+
+.chart-range-toolbar {
+  flex-wrap: wrap;
+}
+
+.chart-range-actions {
+  margin-left: auto;
+}
+
+.chart-range-retention {
+  flex-basis: 100%;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 10px;
+  line-height: 18px;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.chart-range-retention:hover {
+  color: var(--primary);
+}
+
+.chart-range-retention:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chart-range-retention {
+    transition: none;
+  }
+}
+
+/* 保存失败时保留网格的编辑和滚动能力，让用户能继续调整布局。 */
+.content > .query-error {
+  position: sticky;
+  top: 0;
+  flex-direction: row;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-card);
+}

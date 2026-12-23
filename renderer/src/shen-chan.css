@@ -68,11 +68,13 @@
 }
 @keyframes shen-sway { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(4deg); } }
 
-/* -------- Token 速度卡:趴在卡片右下角内侧(避开右上角下拉框) -------- */
+/* 速度卡只在等待采样时显示装饰，位置限定在绘图区内。 */
 .shen-lying {
   position: absolute;
-  bottom: -4px; right: 10px;
-  width: 86px;
+  bottom: 3px; right: 0;
+  width: 64px;
+  max-height: 90%;
+  object-fit: contain;
   z-index: 6;
   pointer-events: none;
   filter: drop-shadow(0 3px 4px rgba(28, 42, 82, 0.18));
@@ -80,7 +82,7 @@
 }
 .shen-caption {
   position: absolute;
-  bottom: 66px; right: 82px;
+  bottom: 35%; right: 68px;
   background: #fffdf8;
   border: 1.5px solid var(--shen-aqua-300);
   color: var(--text-secondary);

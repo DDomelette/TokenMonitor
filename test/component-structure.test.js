@@ -111,7 +111,7 @@ test('ordinary drag operations still use the native GridStack engine', async () 
 });
 
 test('Dashboard commits free sizes without preset-limit feedback', () => {
-  const styles = fs.readFileSync(path.resolve(__dirname, '../renderer/src/styles.css'), 'utf8');
+  const styles = require('./helpers/renderer-source.cjs').styles();
   const dashboard = fs.readFileSync(
     path.resolve(__dirname, '../renderer/src/components/Dashboard.jsx'),
     'utf8'
@@ -126,7 +126,7 @@ test('Dashboard commits free sizes without preset-limit feedback', () => {
 });
 
 test('editing clips content inside card boundaries even when themes allow decorative overflow', () => {
-  const styles = fs.readFileSync(path.resolve(__dirname, '../renderer/src/styles.css'), 'utf8');
+  const styles = require('./helpers/renderer-source.cjs').styles();
   assert.match(
     styles,
     /\.grid-stack\.editing\s*>\s*\.grid-stack-item\s*>\s*\.grid-stack-item-content\s*\{[^}]*overflow:\s*hidden\s*!important/s

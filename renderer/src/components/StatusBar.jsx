@@ -1,6 +1,6 @@
 // 状态栏:展示 provider 快照中的成功时间、当前错误和陈旧状态。
 import React, { useEffect, useMemo, useState } from 'react';
-import { useProviders } from '../hooks/useProviders.js';
+import { useProviders, useProviderLoadState, refreshProviders } from '../store.js';
 import { summarizeProviderHealth } from '../provider-health.mjs';
 import { SHEN } from '../shen-assets.js';
 
@@ -15,6 +15,7 @@ function formatRefresh(lastFetchedAt, now) {
 
 export default function StatusBar() {
   const providers = useProviders();
+  const providerState = useProviderLoadState();
   const health = useMemo(() => summarizeProviderHealth(providers), [providers]);
   const [clock, setClock] = useState(() => Date.now());
 
@@ -26,11 +27,17 @@ export default function StatusBar() {
   const refreshText = formatRefresh(health.lastFetchedAt, clock);
 
   return (
-    <div className="statusbar">
-      <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
-        <span className={`status-dot ${health.mode}`} />
-        <span className="provider-health-text" title={health.text}>{health.text}</span>
-      </div>
+    <div className="statusbar" role="status">
+      {providerState === 'error' ? (
+        <button type="button" className="query-retry" onClick={refreshProviders}>平台读取失败，重试</button>
+      ) : (
+        <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
+          <span className={`status-dot ${health.mode}`} />
+          <span className="provider-health-text" title={health.text}>
+            {providerState === 'loading' ? '正在读取平台…' : health.text}
+          </span>
+        </div>
+      )}
       <span>平台用量</span>
       <span>{refreshText}</span>
       <img className="shen-deco shen-status" src={SHEN.coding} alt="" aria-hidden="true" />

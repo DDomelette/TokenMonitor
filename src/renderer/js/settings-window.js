@@ -233,176 +233,8 @@
     });
   }
 
-  function showHistorySyncProgress(message) {
-    var el = document.getElementById('historySyncProgress');
-    if (!el) return;
-    el.textContent = message || '';
-    el.hidden = !message;
-  }
-
-  function setHistorySyncPending(pending) {
-    var btn = document.getElementById('historySyncBtn');
-    if (btn) {
-      btn.disabled = pending;
-      btn.textContent = pending ? '同步中…' : '同步历史数据';
-    }
-  }
-
-  function formatHistorySyncSummary(summary) {
-    var lines = [];
-    if (summary.deepseek && summary.deepseek.skipped) {
-      if (summary.deepseek.reason === 'not-logged-in') {
-        lines.push('DeepSeek:未登录平台,仅同步了本机数据');
-      } else {
-        lines.push('DeepSeek:已跳过');
-      }
-    } else if (summary.deepseek) {
-      var ds = summary.deepseek;
-      lines.push('DeepSeek:同步 ' + ds.monthsFetched + ' 个月' +
-        (ds.monthsFailed && ds.monthsFailed.length ? ',' + ds.monthsFailed.length + ' 个月失败(' + ds.monthsFailed.join('、') + ')' : '') +
-        (ds.earliestDate ? ',最早 ' + ds.earliestDate : ''));
-    }
-    ['codex', 'kimi'].forEach(function (pid) {
-      var r = summary[pid];
-      if (!r) return;
-      var label = pid === 'codex' ? 'Codex' : 'Kimi';
-      if (r.skipped) {
-        if (r.reason === 'wsl-unavailable') {
-          var added = r.incremental && typeof r.incremental.records === 'number'
-            ? ',已增量追加 ' + r.incremental.records + ' 条本机记录' : '';
-          lines.push(label + ':已跳过完整重建(WSL 日志源不可用)' + added);
-        } else {
-          lines.push(label + ':已跳过');
-        }
-        return;
-      }
-      lines.push(label + ':重建 ' + r.daysRebuilt + ' 天' + (r.earliestDate ? ',最早 ' + r.earliestDate : ''));
-    });
-    var warnings = Array.isArray(summary.warnings)
-      ? summary.warnings.filter(function (warning) { return !!warning; })
-          .map(function (warning) { return '提示：' + warning; })
-      : [];
-    return warnings.concat(lines).join('\n');
-  }
-
-  function showHistorySyncResult(summary) {
-    var el = document.getElementById('historySyncResult');
-    var hint = summary.retentionHint || null;
-    if (el) {
-      var text = formatHistorySyncSummary(summary);
-      if (hint) {
-        text += '\n当前历史保留 ' + hint.historyDays + ' 天,早于 ' + hint.earliestDate +
-          ' 的数据会被自动清理,建议调到 ≥ ' + hint.suggestedDays + ' 天';
-      }
-      el.textContent = text;
-      el.hidden = !text;
-    }
-    var btn = document.getElementById('historySyncRetentionBtn');
-    if (btn) {
-      if (hint) {
-        btn.hidden = false;
-        btn.textContent = '调整为 ' + hint.suggestedDays + ' 天';
-        btn.onclick = function () {
-          window.api.invoke('settings:save', { key: 'data.historyDays', value: hint.suggestedDays }).then(function () {
-            btn.hidden = true;
-            showHistorySyncProgress('历史保留天数已调整为 ' + hint.suggestedDays + ' 天,可再次同步补齐被清理的数据。');
-          });
-        };
-      } else {
-        btn.hidden = true;
-      }
-    }
-  }
-
-  // 手动同步失败时保留主进程给出的可操作原因；未知细节不直接暴露到界面。
-  function historySyncFailureMessage(error) {
-    var message = (error && error.message) ? String(error.message) : '';
-    var code = (error && error.code) ? String(error.code) : '';
-    if (code === 'LOCAL_LOG_RESCAN_INCOMPLETE' || /LOCAL_LOG_RESCAN_INCOMPLETE|Local log rescan incomplete|local log rebuild incomplete/i.test(message)) {
-      return '同步失败：本机日志扫描未在限定轮次内完成，请稍后重试。';
-    }
-    if (/Codex usage migration failed/i.test(message)) {
-      return '同步失败：Codex 本机日志读取失败，请稍后重试。';
-    }
-    return '同步失败,请稍后重试。';
-  }
-
-  function submitHistorySync() {
-    setHistorySyncPending(true);
-    showHistorySyncProgress('正在同步…');
-    window.api.invoke('sync:history').then(function (summary) {
-      showHistorySyncResult(summary || {});
-      showHistorySyncProgress('');
-    }).catch(function (error) {
-      showHistorySyncProgress(historySyncFailureMessage(error));
-    }).then(function () {
-      setHistorySyncPending(false);
-    });
-  }
-
-  function createConnectionControls(config) {
-    function element(suffix) { return document.getElementById(config.prefix + suffix); }
-    function renderInfo(info) {
-      var urlInput = element('ServerUrl');
-      var tokenInput = element('ServerToken');
-      if (!urlInput || !tokenInput) return;
-      urlInput.value = info.running ? info.url : (info.enabled ? '启动中/未运行' : '已关闭');
-      tokenInput.value = info.token || '';
-      var copyBtn = element('CopyBtn');
-      var rotateBtn = element('RotateBtn');
-      if (copyBtn) copyBtn.disabled = !info.running;
-      if (rotateBtn) rotateBtn.disabled = !info.enabled;
-      if (config.renderExtra) config.renderExtra(info);
-    }
-    return {
-      load: function () {
-        if (!element('ServerUrl')) return;
-        return window.api.invoke(config.readChannel).then(renderInfo).catch(function () {
-          var urlInput = element('ServerUrl');
-          if (urlInput) urlInput.value = '不可用';
-        });
-      },
-      copy: function () {
-        var urlInput = element('ServerUrl');
-        var tokenInput = element('ServerToken');
-        var copyBtn = element('CopyBtn');
-        if (!urlInput || !tokenInput) return;
-        return navigator.clipboard.writeText(urlInput.value + '\nAuthorization: Bearer ' + tokenInput.value).then(function () {
-          if (!copyBtn) return;
-          copyBtn.textContent = '已复制';
-          setTimeout(function () { copyBtn.textContent = config.copyLabel; }, 1200);
-        }).catch(function () { showSaveError('复制失败，请重试。'); });
-      },
-      rotate: function () {
-        var rotateBtn = element('RotateBtn');
-        if (rotateBtn) rotateBtn.disabled = true;
-        return window.api.invoke(config.rotateChannel).then(renderInfo).catch(function () {
-          showSaveError('令牌更新失败，请重试。');
-        }).finally(function () {
-          if (rotateBtn) rotateBtn.disabled = false;
-        });
-      }
-    };
-  }
-
-  function renderIngestDiagnostics(info) {
-    var statusEl = document.getElementById('ingestStatus');
-    if (!statusEl) return;
-    var diag = info.diagnostics || {};
-    var labels = { 'batch-conflict': '冲突', 'invalid-row': '非法行', unauthorized: '未授权', 'registry-full': '注册表满' };
-    var parts = Object.keys(labels).filter(function (key) { return diag[key]; })
-      .map(function (key) { return labels[key] + ' ' + diag[key]; });
-    statusEl.textContent = parts.length ? ('拒绝计数:' + parts.join(' / ')) : '';
-    statusEl.hidden = !parts.length;
-  }
-
-  var mcpConnection = createConnectionControls({
-    prefix: 'mcp', readChannel: 'mcp:getConnectionInfo', rotateChannel: 'mcp:rotateToken', copyLabel: '复制连接信息'
-  });
-  var ingestConnection = createConnectionControls({
-    prefix: 'ingest', readChannel: 'ingest:getConnectionInfo', rotateChannel: 'ingest:rotateToken', copyLabel: '复制接收地址',
-    renderExtra: renderIngestDiagnostics
-  });
+  var historyUI = window.SettingsHistory;
+  var connections = window.createSettingsConnections(showSaveError);
 
   function render(def, val, placeholder) {
     var v = val !== undefined ? val : def.default;
@@ -568,7 +400,7 @@
 
     var historySyncBtn = document.getElementById('historySyncBtn');
     if (historySyncBtn) {
-      historySyncBtn.addEventListener('click', submitHistorySync);
+      historySyncBtn.addEventListener('click', historyUI.submitHistorySync);
     }
 
     var openDiagnosticsBtn = document.getElementById('openDiagnosticsBtn');
@@ -585,17 +417,17 @@
 
     var mcpCopyBtn = document.getElementById('mcpCopyBtn');
     if (mcpCopyBtn) {
-      mcpCopyBtn.addEventListener('click', mcpConnection.copy);
+      mcpCopyBtn.addEventListener('click', connections.mcp.copy);
     }
     var mcpRotateBtn = document.getElementById('mcpRotateBtn');
     if (mcpRotateBtn) {
-      mcpRotateBtn.addEventListener('click', mcpConnection.rotate);
+      mcpRotateBtn.addEventListener('click', connections.mcp.rotate);
     }
 
     var ingestCopyBtn = document.getElementById('ingestCopyBtn');
-    if (ingestCopyBtn) ingestCopyBtn.addEventListener('click', ingestConnection.copy);
+    if (ingestCopyBtn) ingestCopyBtn.addEventListener('click', connections.ingest.copy);
     var ingestRotateBtn = document.getElementById('ingestRotateBtn');
-    if (ingestRotateBtn) ingestRotateBtn.addEventListener('click', ingestConnection.rotate);
+    if (ingestRotateBtn) ingestRotateBtn.addEventListener('click', connections.ingest.rotate);
 
     // 小窗项目顺序:上移/下移后按 DOM 中的最新顺序整体保存,设置广播会重渲染本列表
     document.querySelectorAll('.mini-order-list').forEach(function (list) {
@@ -715,8 +547,8 @@
     bindEvents();
     bindSpecialInputGuards();
     syncProxyControls();
-    mcpConnection.load();
-    ingestConnection.load();
+    connections.mcp.load();
+    connections.ingest.load();
     updateSessionSection();
     applyInitialTheme(currentSettings);
   }
@@ -886,8 +718,8 @@
 
   window.api.on('sync:progress', function (p) {
     if (!p) return;
-    var stageLabel = { deepseek: 'DeepSeek', codex: 'Codex', kimi: 'Kimi' }[p.stage] || p.stage;
-    showHistorySyncProgress('正在同步 ' + stageLabel + ' ' + (p.detail || '') + ' …');
+    var stageLabel = { deepseek: 'DeepSeek', codex: 'Codex', kimi: 'Kimi', dsh: 'DeepSeek Harness' }[p.stage] || p.stage;
+    historyUI.showHistorySyncProgress('正在同步 ' + stageLabel + ' ' + (p.detail || '') + ' …');
   });
 
   window.api.invoke('get:session-state').then(function (state) {

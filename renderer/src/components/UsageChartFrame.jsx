@@ -20,6 +20,7 @@ export function ChartLegend({ items = [] }) {
 }
 
 export default function UsageChartFrame({
+  engine,
   title,
   subtitle,
   value,
@@ -29,6 +30,7 @@ export default function UsageChartFrame({
   loading,
   empty,
   error,
+  errorMessage,
   hasValue,
   onRetry,
   children
@@ -52,9 +54,13 @@ export default function UsageChartFrame({
       </div>
       <div className="usage-chart-body">
         {children}
-        {loading ? <div className="usage-chart-state">正在读取用量数据…</div> : null}
-        {!loading && !error && empty ? <div className="usage-chart-state">当前周期暂无数据</div> : null}
-        <QueryError error={error} hasValue={hasValue} onRetry={onRetry} />
+        {!error && !engine.error && (loading || engine.loading) ? (
+          <div className="usage-chart-state">{loading ? '正在读取用量数据…' : '正在加载图表…'}</div>
+        ) : null}
+        {!loading && !error && !engine.loading && !engine.error && empty ? <div className="usage-chart-state">当前周期暂无数据</div> : null}
+        {engine.error
+          ? <QueryError message="图表加载失败" error onRetry={engine.retry} />
+          : <QueryError message={errorMessage} error={error} hasValue={hasValue} onRetry={onRetry} />}
       </div>
     </div>
   );

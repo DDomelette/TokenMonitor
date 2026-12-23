@@ -4,8 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
-const dashboard = fs.readFileSync(path.join(root, 'renderer/src/components/Dashboard.jsx'), 'utf8');
-const styles = fs.readFileSync(path.join(root, 'renderer/src/styles.css'), 'utf8');
+const dashboard = require('./helpers/renderer-source.cjs').dashboard();
+const styles = require('./helpers/renderer-source.cjs').styles();
 const frame = fs.readFileSync(path.join(root, 'renderer/src/components/UsageChartFrame.jsx'), 'utf8');
 
 test('intrinsic content stays at natural height instead of being flex-clipped', () => {
@@ -25,7 +25,8 @@ test('charts combine a natural chrome with a flexible body and registered minimu
   assert.match(styles, /\.usage-chart-chrome\s*\{[^}]*flex:\s*none;/s);
   assert.match(styles, /\.usage-chart-body\s*\{[^}]*min-height:\s*var\(--component-min-body-height, 0px\)/s);
   assert.match(dashboard, /'--component-min-body-height': component\.minBodyHeight/);
-  assert.match(dashboard, /root\.scrollHeight \+ verticalPadding\(content\)/);
+  assert.match(dashboard, /chartHeight\(root\) \+ verticalPadding\(content\)/);
+  assert.match(dashboard, /chrome\.getBoundingClientRect\(\)\.height \+ minimum/);
 });
 
 test('content observers invalidate only the affected component and retain same-frame settling', () => {
@@ -49,10 +50,8 @@ test('drop and edit exit perform deliberate one-shot fitting without drag-time u
 });
 
 test('persistence reads user dimensions rather than runtime-expanded node dimensions', () => {
-  const persist = dashboard.slice(
-    dashboard.indexOf('    const persistLayout = () => {'),
-    dashboard.indexOf('    const onChange = () => {')
-  );
+  const persist = fs.readFileSync(path.join(root, 'renderer/src/grid/layout-snapshot.js'), 'utf8');
+  assert.match(dashboard, /snapshotLayout\(\{/);
   assert.match(persist, /const userSize = node && node\.userSize/);
   assert.match(persist, /w: userSize \? userSize\.w : item\.w/);
   assert.match(persist, /h: userSize \? userSize\.h : item\.h/);

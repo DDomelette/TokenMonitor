@@ -4,7 +4,7 @@ import { formatReset } from '../lib/format.js';
 
 export function quotaContentSignature(provider) {
   if (!provider) return 'missing';
-  const expired = provider.authStatus === 'expired';
+  const cached = provider.quotaCached || ['missing', 'expired'].includes(provider.authStatus);
   const quota = provider.quota;
   const now = Date.now();
   const visibleQuota = quota ? {
@@ -24,7 +24,10 @@ export function quotaContentSignature(provider) {
     provider.id,
     provider.displayName,
     provider.authStatus,
+    provider.localLogStatus?.state,
+    !!provider.localLogStatus?.lastRecordAt,
     visibleQuota,
-    expired ? provider.quotaFetchedAt : null
+    !!cached,
+    cached ? provider.quotaFetchedAt : null
   ]);
 }

@@ -213,22 +213,21 @@ test('sync:history 未注入 Codex 运行时回退到通用重扫', async () => 
   assert.ok(summary.kimi && typeof summary.kimi.daysRebuilt === 'number');
 });
 
-test('sync:history 处理器编排三路同步并刷新仪表盘(源代码守卫)', () => {
-  const ipcSource = fs.readFileSync(path.resolve(__dirname, '../src/main/ipc.js'), 'utf8');
-  assert.match(ipcSource, /ipcMain\.handle\('sync:history'/);
-  assert.match(ipcSource, /require\('\.\/core\/history-sync'\)/);
-  assert.match(ipcSource, /syncDeepSeekHistory\(/);
-  assert.match(ipcSource, /rescanLocalLogs\(/);
-  assert.match(ipcSource, /codexUsageRuntime/);
-  assert.match(ipcSource, /providers\.deepseek\.sessionToken/);
-  assert.match(ipcSource, /sync:progress/);
-  assert.match(ipcSource, /retentionHint/);
-  assert.match(ipcSource, /pollAll\(\)/);
-  assert.match(ipcSource, /retainAll: true/);
-  assert.match(ipcSource, /deleteStore/);
+test('concurrent history requests share a scan and each receive progress', async () => {
+  freshHarness();
+  setupIPC(buildDeps());
+  const handler = fakeIpc.handleMap.get('sync:history');
+  const events = [[], []];
+  const results = await Promise.all(events.map(list => handler({
+    sender: { send: (channel, payload) => { if (channel === 'sync:progress') list.push(payload.stage); } }
+  })));
+  assert.equal(kimiReadCalls, 1);
+  assert.equal(pollAllCalls, 1);
+  assert.deepEqual(results[0], results[1]);
+  assert.ok(events.every(list => list.includes('kimi')));
 });
 
-test('preload 白名单放行 sync:history 与 sync:progress', () => {
+test('preload exposes history and progress channels', () => {
   assert.match(preloadSource, /'sync:history'/);
   assert.match(preloadSource, /'sync:progress'/);
 });
@@ -290,4 +289,25 @@ test('sync:history 跳过不可用的 WSL Kimi 日志源，保留历史并增量
   assert.match(summary.warnings.join('\n'), /Ubuntu-24\.04/);
   assert.match(summary.warnings.join('\n'), /已跳过/);
   assert.equal(pollAllCalls, 1);
+});
+
+test('manual history honors the same active DSH push lease as the scheduler', async () => {
+  freshHarness();
+  const dsh = require('../src/main/providers/dsh');
+  const { deriveDshRootId } = require('../src/main/core/dsh-collection-mode');
+  const { effectiveDshDayTotal } = require('../src/main/core/dsh-usage-merge');
+  const root = path.resolve(__dirname, 'test-telemetry');
+  const store = makeFakeStore({
+    providers: { dsh: { telemetryRoot: root } },
+    ingest: { dsh: { sources: { a: { rootId: deriveDshRootId(root), lastIngestAt: Date.now() } } } },
+    usageDailyPush: { 'dsh:2026-08-14': { total: 42 } }
+  });
+  let reads = 0;
+  const provider = { ...dsh, readLocalLog() { reads++; throw new Error('unexpected replay'); } };
+  const deps = buildDeps({ store, registry: { get: id => id === 'dsh' ? provider : null } });
+  setupIPC(deps);
+  const summary = await fakeIpc.handleMap.get('sync:history')({ sender: { send() {} } });
+  assert.equal(summary.dsh.reason, 'push');
+  assert.equal(reads, 0);
+  assert.equal(effectiveDshDayTotal(store, '2026-08-14'), 42);
 });

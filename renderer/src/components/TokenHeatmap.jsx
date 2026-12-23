@@ -74,7 +74,12 @@ export default function TokenHeatmap({ provider = 'all', year: requestedYear, on
     update();
     const observer = new ResizeObserver(update);
     observer.observe(el);
-    return () => observer.disconnect();
+    // 缩放可能改变 CSS 像素宽度而不改变窗口的物理宽度。
+    window.addEventListener('resize', update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+    };
   }, []);
 
   const weeks = useMemo(() => buildWeeks(year), [year]);

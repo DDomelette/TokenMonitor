@@ -26,7 +26,7 @@ export function getYesterdayCost(costDaily, value = Date.now()) {
 }
 
 // 近 30 天花费:北京日期 [今天-29, 今天] 闭区间内每日费用求和。
-// 数据由主进程按当月+上月拼接(见 deepseek 适配器 prependPreviousMonthCost),跨月不缺尾。
+// 主进程按北京日历合并在线日数据与本地费用记录，窗口可能跨三个自然月。
 export function getLast30DaysCost(costDaily, value = Date.now()) {
   if (!Array.isArray(costDaily) || costDaily.length === 0) return 0;
   const todayKey = beijingDayKey(value);

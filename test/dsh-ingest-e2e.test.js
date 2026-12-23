@@ -102,6 +102,7 @@ test('end-to-end: invalid batch is rejected without writing ledger or registry',
   await rt.start();
   t.after(() => rt.stop());
   const info = rt.getConnectionInfo();
+  const before = structuredClone(store.get(REGISTRY_KEY));
   const res = await post(info.port, info.token, {
     sourceId: 'src-1', rootId: ROOT, batchId: BATCH, sentAt: TS,
     rows: [{ v: 1, time: TS, sessionId: 's1', inputTokens: -1, outputTokens: 1 }]
@@ -109,5 +110,5 @@ test('end-to-end: invalid batch is rejected without writing ledger or registry',
   assert.equal(res.status, 400);
   assert.equal(res.body.code, 'invalid-row');
   assert.deepEqual(store.get('usageDailyPush'), {});
-  assert.deepEqual(store.get(REGISTRY_KEY), {});
+  assert.deepEqual(store.get(REGISTRY_KEY), before);
 });

@@ -84,27 +84,6 @@ function makeFakeStore(initial) {
   };
 }
 
-// 与 src/main/index.js buildCurvePoints 等价的累计逻辑(不裁剪未来日期,便于固定断言)。
-function buildCurvePoints(stats) {
-  const tokenPoints = [];
-  const costPoints = [];
-  if (stats && stats.tokenDaily) {
-    let cumToken = 0;
-    stats.tokenDaily.forEach((d) => {
-      cumToken += d.total;
-      tokenPoints.push({ time: new Date(d.date).getTime(), totalTokens: cumToken, cumTokens: cumToken, deltaTokens: d.total, totalCost: 0, deltaCost: 0 });
-    });
-  }
-  if (stats && stats.costDaily) {
-    let cumCost = 0;
-    stats.costDaily.forEach((d) => {
-      cumCost += d.total;
-      costPoints.push({ time: new Date(d.date).getTime(), totalCost: cumCost, cumCost: cumCost, deltaCost: d.total, totalTokens: 0, deltaTokens: 0 });
-    });
-  }
-  return { token: tokenPoints, cost: costPoints };
-}
-
 function buildDeps(overrides) {
   return Object.assign({
     store: makeFakeStore({
@@ -145,12 +124,11 @@ function buildDeps(overrides) {
     applySetting() {},
     persistMainWindowBounds() {},
     normalizeMainBounds() {},
-    sendMainWindowBounds() {},
-    buildCurvePoints
+    sendMainWindowBounds() {}
   }, overrides);
 }
 
-test('get:dashboard for dsh builds dsh-prefixed token/cost dailies and a cumulative cost curve', async () => {
+test('get:dashboard for dsh builds dsh-prefixed token/cost dailies without duplicating chart data', async () => {
   setupIPC(buildDeps());
   const handler = fakeIpc.handleMap.get('get:dashboard');
   assert.ok(handler, 'get:dashboard handler registered');
@@ -162,23 +140,18 @@ test('get:dashboard for dsh builds dsh-prefixed token/cost dailies and a cumulat
   assert.deepEqual(payload.stats.costDaily.map((d) => d.date), ['2026-08-12', '2026-08-13', '2026-08-14']);
   assert.deepEqual(payload.stats.costDaily.map((d) => d.total), [0.3, 0.2, 0.5]);
   assert.deepEqual(payload.stats.aggregate, { token: 1000, cost: 1 });
-  // 累计费用曲线:时间升序、totalCost 为逐日累计、deltaCost 为当日增量
-  const times = payload.curveCost.map((p) => p.time);
-  assert.deepEqual(times, [...times].sort((a, b) => a - b));
-  assert.deepEqual(payload.curveCost.map((p) => p.deltaCost), [0.3, 0.2, 0.5]);
-  assert.deepEqual(payload.curveCost.map((p) => p.totalCost), [0.3, 0.5, 1]);
+  assert.equal('curveCost' in payload, false);
+  assert.equal('curveToken' in payload, false);
   // 非 dsh 前缀不影响 dsh 输出
   assert.equal(payload.stats.tokenDaily.some((d) => d.total === 9999), false);
 });
 
-test('get:dashboard for dsh with empty store yields empty lists and empty curves', async () => {
+test('get:dashboard for dsh with empty store yields empty lists', async () => {
   setupIPC(buildDeps({ store: makeFakeStore({}) }));
   const handler = fakeIpc.handleMap.get('get:dashboard');
   const payload = await handler(null, 'dsh');
   assert.deepEqual(payload.stats.tokenDaily, []);
   assert.deepEqual(payload.stats.costDaily, []);
-  assert.deepEqual(payload.curveCost, []);
-  assert.deepEqual(payload.curveToken, []);
 });
 
 test('get:dashboard keeps the deepseek branch unchanged (no stats without usage)', async () => {

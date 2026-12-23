@@ -2,23 +2,23 @@
 // grid 结构由 useMemo 冻结,避免与 gridstack DOM 冲突；组件差异由注册表声明。
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GridStack } from 'gridstack';
-import { applyGridItemHeights, fitGridItemHeight, settleGridItemHeights } from '../grid/fit-height.js';
+import { createContentFit } from '../grid/content-fit.js';
+import { snapshotLayout } from '../grid/layout-snapshot.js';
+import QueryError from './QueryError.jsx';
 import { createResizeIsolatedEngine } from '../grid/resize-engine.js';
 import { list as listComponents, get as getComponent } from '../grid/components.js';
 import RegisteredWidgetBody from '../grid/widget-runtime.jsx';
-import 'gridstack/dist/gridstack.min.css';
-import { getSettings, on, send } from '../api.js';
+import { getSettings, on, saveSetting } from '../api.js';
 import { useProviders } from '../store.js';
 import {
   validateState,
-  validateLayout,
   breakpointForWidth,
   constrainItemSize,
   userSizeAfterResize,
   heightModeAfterResize,
   nearestFreePosition
 } from '../grid/policy.js';
-import { mergeLayoutItems, visibleComponentIds } from '../grid/visibility.js';
+import { visibleComponentIds } from '../grid/visibility.js';
 import { ChartRangeToolbar } from './ChartRange.jsx';
 
 const DashboardGridEngine = createResizeIsolatedEngine(GridStack);
@@ -31,7 +31,20 @@ export default function Dashboard({ editing }) {
   const gridRef = useRef(null);
   const layoutRef = useRef(null);
   const fitRef = useRef(null);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const saveVersion = useRef(0);
+  const saveLayout = useCallback(async next => {
+    const version = ++saveVersion.current;
+    setSaveFailed(false);
+    try {
+      await saveSetting('layout', next);
+    } catch (_) {
+      if (version === saveVersion.current) setSaveFailed(true);
+    }
+  }, []);
   const [ready, setReady] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [rebuildKey, setRebuildKey] = useState(0);
   const [settings, setSettings] = useState(null);
   const bpRef = useRef(breakpointForWidth(window.innerWidth));
@@ -79,14 +92,16 @@ export default function Dashboard({ editing }) {
       liveRevision += 1;
       applySettings(nextSettings, !initialized);
     });
-    getSettings().catch(() => ({})).then((nextSettings) => {
+    getSettings().then((nextSettings) => {
       if (liveRevision === initialRevision) applySettings(nextSettings, !initialized);
+    }).catch(() => {
+      if (!disposed && liveRevision === initialRevision) setLoadFailed(true);
     });
     return () => {
       disposed = true;
       if (typeof unsubscribe === 'function') unsubscribe();
     };
-  }, []);
+  }, [attempt]);
 
   useEffect(() => {
     if (!ready || visibilitySignatureRef.current === visibilitySignature) return;
@@ -96,15 +111,23 @@ export default function Dashboard({ editing }) {
 
   // 窗口宽度跨过断点(640)时重建 grid
   useEffect(() => {
+    let settleTimer;
     const onResize = () => {
+      clearTimeout(settleTimer);
       const bp = breakpointForWidth(window.innerWidth);
       if (bp !== bpRef.current) {
         bpRef.current = bp;
         setRebuildKey((k) => k + 1);
+        return;
       }
+      // 同一断点内改变缩放倍数时，视口外的 ResizeObserver 可能延迟到滚动才触发。
+      settleTimer = setTimeout(() => fitRef.current?.(null, { immediate: true }), 150);
     };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    return () => {
+      clearTimeout(settleTimer);
+      window.removeEventListener('resize', onResize);
+    };
   }, []);
 
   // grid 初始化/重建;change 时持久化布局。布局初始化必须在浏览器绘制前完成，
@@ -138,172 +161,21 @@ export default function Dashboard({ editing }) {
       }
     });
 
-    /* ---- 内容驱动安全高度 ----
-       普通组件测量完整自然内容层；图表测量自然头部 + 带最小高度的弹性绘图区。
-       手动高度由用户明确覆盖，允许裁切；自动模式仍按内容增长或缩回。
-       ResizeObserver 只标记内容真正变化的组件，同帧集中读取后再统一更新 GridStack。 */
-    let fitRaf = 0;
-    let fitAll = false;
-    const fittedHeights = new Map();
-    const dirtyIds = new Set();
-    const measurementRoot = (content, component) => (
-      component.sizing === 'flexible'
-        ? content.querySelector('.usage-chart-frame')
-        : content.querySelector(':scope > .component-intrinsic-content')
-    );
-    const verticalPadding = (element) => {
-      const style = window.getComputedStyle(element);
-      return (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-    };
-    const measureItems = (onlyIds) => {
-      const cell = grid.getCellHeight(true);
-      if (!cell) return [];
-      const baseItems = (layoutRef.current[bp] && layoutRef.current[bp].items) || [];
-      const updates = [];
-      host.querySelectorAll('.grid-stack-item').forEach((itemEl) => {
-        const id = itemEl.getAttribute('gs-id');
-        if (onlyIds && !onlyIds.has(id)) return;
-        const component = getComponent(id);
-        if (!component || !component.sizing) return;
-        const node = itemEl.gridstackNode;
-        // 手动尺寸是用户覆盖，不能在松手、退出编辑或数据刷新时被自动撑高。
-        if (!node || node.heightMode === 'manual') return;
-        const content = itemEl.querySelector('.grid-stack-item-content');
-        const root = content && measurementRoot(content, component);
-        if (!content || !root) return;
-        const cur = node.h || parseInt(itemEl.getAttribute('gs-h'), 10);
-        const pad = itemEl.clientHeight - content.clientHeight;
-        const baseItem = baseItems.find((it) => it.id === id);
-        const userHeight = node.userSize && node.userSize.h;
-        const base = Math.max(
-          userHeight || (baseItem && baseItem.h) || 1,
-          component.minSize.h
-        );
-        // 图表的装饰位于 frame 外；只测 frame，再补回卡片自身的垂直内边距。
-        const scrollHeight = component.sizing === 'flexible'
-          ? root.scrollHeight + verticalPadding(content)
-          : content.scrollHeight;
-        const target = fitGridItemHeight({
-          base,
-          cell,
-          padding: pad,
-          scrollHeight,
-          clientHeight: content.clientHeight,
-          retainedHeight: fittedHeights.get(id)
-        });
-        if (scrollHeight > content.clientHeight + 1) fittedHeights.set(id, target);
-        else if (target === base) fittedHeights.delete(id);
-        if (target !== cur) updates.push({ itemEl, h: target, cur });
-      });
-      return updates;
-    };
-    const runFit = (ids, force = false) => {
-      // 手势进行中绝不介入；resizestop 可显式 force，一次性结算安全高度。
-      if (editingRef.current && !force) return;
-      settleGridItemHeights(
-        () => measureItems(ids),
-        (updates) => applyGridItemHeights(grid, host, updates)
-      );
-    };
-    const scheduleFit = (id) => {
-      if (id) dirtyIds.add(id);
-      else fitAll = true;
-      if (fitRaf) return;
-      fitRaf = requestAnimationFrame(() => {
-        fitRaf = 0;
-        const ids = fitAll ? null : new Set(dirtyIds);
-        fitAll = false;
-        dirtyIds.clear();
-        runFit(ids);
-      });
-    };
-    const refitContent = (id, options) => {
-      // 单卡内容变化只失效自己的测高记忆；主题、退出编辑等全量场景不传 id。
-      if (id) fittedHeights.delete(id);
-      else fittedHeights.clear();
-      if (options && options.immediate) {
-        if (fitRaf) cancelAnimationFrame(fitRaf);
-        fitRaf = 0;
-        fitAll = false;
-        dirtyIds.clear();
-        runFit(null);
-        return;
-      }
-      scheduleFit(id);
-    };
-    const refitAllContent = () => refitContent();
-    fitRef.current = refitContent;
-
-    // 自然内容层与图表 chrome 都是非压缩区域，尺寸变化能真实反映内容换行或增减。
-    const observedTargets = new Map();
-    const contentObserver = new ResizeObserver((entries) => {
-      const changed = new Set();
-      entries.forEach((entry) => {
-        const id = observedTargets.get(entry.target);
-        if (id) changed.add(id);
-      });
-      changed.forEach((id) => refitContent(id));
-    });
-    host.querySelectorAll('.grid-stack-item').forEach((itemEl) => {
-      const component = getComponent(itemEl.getAttribute('gs-id'));
-      const content = itemEl.querySelector('.grid-stack-item-content');
-      if (!component || !content || !component.sizing) return;
-      const root = measurementRoot(content, component);
-      const target = component.sizing === 'flexible'
-        ? root && root.querySelector(':scope > .usage-chart-chrome')
-        : root;
-      if (!target) return;
-      observedTargets.set(target, component.id);
-      contentObserver.observe(target);
-    });
-
-    // 自动撑高只改变 host 高度，不应因此清空测高记忆或触发全量重测。
-    let lastFitWidth = host.clientWidth;
-    const fitObserver = new ResizeObserver(() => {
-      const width = host.clientWidth;
-      if (width === lastFitWidth) return;
-      lastFitWidth = width;
-      fittedHeights.clear();
-      scheduleFit();
-    });
-    fitObserver.observe(host);
-    window.addEventListener('tokenmonitor:theme-applied', refitAllContent);
-    const fitRetry1 = setTimeout(() => scheduleFit(), 600);
-    const fitRetry2 = setTimeout(() => scheduleFit(), 1800);
-    scheduleFit();
-
+    const fit = createContentFit({ host, grid, bp, layoutRef, editingRef });
+    const { scheduleFit, fitItemAfterResize } = fit;
+    fitRef.current = fit.refitContent;
     const persistLayout = () => {
-      const currentLayout = layoutRef.current[bp] || layout;
-      const saved = grid.save(false);
-      const nodes = new Map();
-      host.querySelectorAll('.grid-stack-item').forEach((itemEl) => {
-        if (itemEl.gridstackNode) nodes.set(itemEl.gridstackNode.id, itemEl.gridstackNode);
-      });
-      const items = (saved || []).map((item) => {
-        const node = nodes.get(item.id);
-        const userSize = node && node.userSize;
-        const savedItem = {
-          id: item.id,
-          x: item.x,
-          y: item.y,
-          w: userSize ? userSize.w : item.w,
-          h: userSize ? userSize.h : item.h
-        };
-        if (node && node.heightMode === 'manual') savedItem.heightMode = 'manual';
-        return savedItem;
-      });
-      const mergedItems = mergeLayoutItems(currentLayout.items, items);
-      const next = Object.assign({}, layoutRef.current, {
-        [bp]: validateLayout(bp, { columns: currentLayout.columns, items: mergedItems })
-      });
+      const next = snapshotLayout({ grid, host, state: layoutRef.current, bp });
+      if (JSON.stringify(next[bp]) === JSON.stringify(layoutRef.current[bp])) return;
       layoutRef.current = next;
-      send('settings:update', { key: 'layout', value: next });
+      saveLayout(next);
     };
+    let resizeSnapshot = null;
     const onChange = () => {
       if (!grid) return;
       scheduleFit();
       // 非编辑模式的 change 只可能来自运行时撑高，不得改写用户尺寸。
-      if (!editingRef.current) return;
+      if (!editingRef.current || resizeSnapshot) return;
       persistLayout();
     };
     grid.on('change', onChange);
@@ -311,15 +183,6 @@ export default function Dashboard({ editing }) {
     /* ---- 自由缩放 + 碰撞隔离 ----
        手势中只更新当前节点；松手统一处理碰撞。高度手势进入手动模式并允许裁切，
        仅自动模式的组件在宽度变化后重新测高。 */
-    let resizeSnapshot = null;
-    const fitItemAfterResize = (id, autoHeight) => {
-      if (fitRaf) cancelAnimationFrame(fitRaf);
-      fitRaf = 0;
-      fitAll = false;
-      dirtyIds.clear();
-      fittedHeights.delete(id);
-      if (autoHeight) runFit(new Set([id]), true);
-    };
     const restoreAutoHeight = (event) => {
       const handle = event.target.closest('.module-drag-handle');
       const itemEl = handle && handle.closest('.grid-stack-item');
@@ -397,17 +260,12 @@ export default function Dashboard({ editing }) {
     return () => {
       grid.off('change');
       host.removeEventListener('dblclick', restoreAutoHeight);
-      fitObserver.disconnect();
-      contentObserver.disconnect();
-      window.removeEventListener('tokenmonitor:theme-applied', refitAllContent);
-      if (fitRaf) cancelAnimationFrame(fitRaf);
-      clearTimeout(fitRetry1);
-      clearTimeout(fitRetry2);
+      fit.dispose();
       fitRef.current = null;
       grid.destroy(false);
       gridRef.current = null;
     };
-  }, [ready, rebuildKey]);
+  }, [ready, rebuildKey, saveLayout]);
 
   // 编辑模式:直接切换 staticGrid,不重建;编辑模式下关掉位移动画,
   // 否则缩放时下方模块的跟随动画持续改变容器高度,页面滚动条会乱跳
@@ -474,11 +332,21 @@ export default function Dashboard({ editing }) {
   }, [ready, rebuildKey, onWidgetContentChange]);
 
   if (!ready) {
-    return <div className="content"><div className="placeholder">加载中…</div></div>;
+    return (
+      <div className="content">
+        {loadFailed
+          ? <QueryError error message="布局读取失败" onRetry={() => {
+              setLoadFailed(false);
+              setAttempt(value => value + 1);
+            }} />
+          : <div className="placeholder" role="status">加载中…</div>}
+      </div>
+    );
   }
 
   return (
     <div className="content">
+      <QueryError error={saveFailed} message="布局未保存" onRetry={() => saveLayout(layoutRef.current)} />
       {USAGE_CHART_IDS.some((id) => visibleIds.has(id)) ? <ChartRangeToolbar /> : null}
       <div key={rebuildKey} className={'grid-stack' + (editing ? ' editing' : '')} ref={hostRef}>
         {gridChildren}
