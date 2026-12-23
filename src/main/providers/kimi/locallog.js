@@ -10,7 +10,7 @@ const {
 } = require('../../core/locallog');
 const { filterUsageDaily } = require('../../core/usage-retention');
 const { mergeDailyUsage } = require('../../core/daily-usage');
-const { createWslPathGuard } = require('./wsl-roots');
+const { createWslPathGuard, wslDistroFromPath } = require('./wsl-roots');
 
 // 旧版 Kimi Code CLI 与当前 Kimi 客户端的会话日志目录。
 // 自定义 localLogRoot 仍保持“替换默认目录”的原有语义；未自定义时两套默认目录并存。
@@ -127,9 +127,17 @@ async function readLocalLog(ctx, opts) {
   const roots = resolveKimiLogRoots(store);
   const guard = createWslPathGuard(opts);
   let skippedWslPath = false;
+  const unavailableWslDistros = new Set();
+  const noteUnavailableWsl = (target) => {
+    const distro = wslDistroFromPath(target);
+    if (distro) unavailableWslDistros.add(distro);
+  };
   const canAccessPath = async (target) => {
     const allowed = await guard(target);
-    if (!allowed) skippedWslPath = true;
+    if (!allowed) {
+      skippedWslPath = true;
+      noteUnavailableWsl(target);
+    }
     return allowed;
   };
   if (store && !store.get(MIGRATION_KEY)) {
@@ -147,7 +155,14 @@ async function readLocalLog(ctx, opts) {
   const accessibleRoots = [];
   const inaccessibleRoots = [];
   for (const root of roots) {
-    (await canAccessPath(root) && await pathAccessible(root) ? accessibleRoots : inaccessibleRoots).push(root);
+    const allowed = await canAccessPath(root);
+    const accessible = allowed && await pathAccessible(root);
+    if (!accessible && wslDistroFromPath(root)) {
+      // distro 可能在运行但会话目录已不存在（Kimi 已卸载/迁移），同样按缺失来源处理。
+      skippedWslPath = true;
+      noteUnavailableWsl(root);
+    }
+    (accessible ? accessibleRoots : inaccessibleRoots).push(root);
   }
   const cursorsSnapshot = (store && store.get(CURSOR_KEY)) || {};
   // 深拷贝:scanFileBatch 原地修改并回写同一对象,引用快照会被一起改掉
@@ -185,10 +200,14 @@ async function readLocalLog(ctx, opts) {
     store.set(CURSOR_KEY, cursorsAfter);
   }
   const batch = { records, complete, bytesRead };
-  // 全量重建会先清空旧聚合;缺少 WSL 数据时让 history-sync 回滚,避免覆盖历史。
+  // 全量重建会先清空旧聚合。WSL 来源不可用时用专用错误中止本次重建，
+  // 由 history-sync 回滚该平台并改走增量追加，避免丢失已有历史。
   if (opts && opts.retainAll && skippedWslPath) {
-    const error = new Error('WSL 日志目录暂未运行或状态查询失败,请启动对应发行版后重试历史同步。');
+    const distros = Array.from(unavailableWslDistros);
+    const suffix = distros.length ? '（' + distros.join('、') + '）' : '';
+    const error = new Error('WSL 日志目录暂不可用' + suffix + '，对应程序可能未启动或已不再使用。');
     error.code = 'WSL_LOG_ROOT_UNAVAILABLE';
+    error.wslDistros = distros;
     throw error;
   }
   if (records.length && store) {

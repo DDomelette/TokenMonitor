@@ -277,4 +277,46 @@ async function rescanLocalLogs(options) {
   return { daysRebuilt, earliestDate, passes, records, bytesRead };
 }
 
-module.exports = { syncDeepSeekHistory, rescanLocalLogs, MAX_MONTHS, EMPTY_STREAK_STOP, MONTH_GAP_MS, MAX_SCAN_PASSES };
+// 增量补扫:不清空旧聚合、失败也不回滚已有数据,只把游标之后的新记录分批追加进去。
+// 某个日志来源(如暂时不可用的 WSL)缺失时,历史同步可改走这里继续更新可读来源。
+async function scanLocalLogIncremental(options) {
+  const readLocalLog = options.readLocalLog;
+  const providerId = options.providerId || 'localLog';
+  const onProgress = options.onProgress || null;
+  const maxPasses = options.maxPasses || MAX_SCAN_PASSES;
+  let passes = 0;
+  let records = 0;
+  let bytesRead = 0;
+  let complete = false;
+
+  while (passes < maxPasses) {
+    const batch = await readLocalLog();
+    const batchRecords = Array.isArray(batch) ? batch : (batch && batch.records) || [];
+    passes++;
+    records += batchRecords.length;
+    bytesRead += Array.isArray(batch) ? 0 : (Number(batch && batch.bytesRead) || 0);
+    complete = !Array.isArray(batch) && !!(batch && batch.complete);
+    if (onProgress) onProgress({ stage: providerId, detail: 'incremental pass ' + passes + ', +' + batchRecords.length });
+    if (complete) break;
+  }
+
+  if (!complete) {
+    const error = new Error(`Local log incremental scan incomplete for ${providerId}`);
+    error.code = 'LOCAL_LOG_RESCAN_INCOMPLETE';
+    error.providerId = providerId;
+    error.passes = passes;
+    error.bytesRead = bytesRead;
+    throw error;
+  }
+  return { passes, records, bytesRead };
+}
+
+module.exports = {
+  syncDeepSeekHistory,
+  rescanLocalLogs,
+  scanLocalLogIncremental,
+  MAX_MONTHS,
+  EMPTY_STREAK_STOP,
+  MONTH_GAP_MS,
+  MAX_SCAN_PASSES
+};
