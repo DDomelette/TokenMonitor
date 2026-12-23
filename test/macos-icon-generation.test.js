@@ -88,7 +88,8 @@ test('CI builds an unsigned Apple Silicon package and checks its executable arch
   const workflow = read('.github/workflows/ci.yml').split('mac-package:')[1].split('windows-package:')[0];
   assert.match(workflow, /runs-on: macos-26-intel/);
   assert.match(workflow, /CSC_IDENTITY_AUTO_DISCOVERY: false/);
-  assert.match(workflow, /run: npm ci --cpu=arm64/);
+  assert.match(workflow, /npm ci --cpu=arm64 --ignore-scripts/);
+  assert.match(workflow, /lipo .*koffi-darwin-arm64.*koffi\.node -verify_arch arm64/);
   assert.match(workflow, /run: npm run build:mac -- --arm64 --publish never\s*$/m);
   assert.match(workflow, /run: lipo .* -verify_arch arm64/);
 });

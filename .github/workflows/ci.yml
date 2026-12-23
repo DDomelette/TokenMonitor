@@ -81,7 +81,10 @@ jobs:
             renderer/package-lock.json
 
       - name: Install root dependencies for Apple Silicon
-        run: npm ci --cpu=arm64
+        # Koffi 不能在 Intel 主机试载 ARM64 模块。直接校验预编译模块，Electron 由打包器下载。
+        run: |
+          npm ci --cpu=arm64 --ignore-scripts
+          lipo node_modules/@koromix/koffi-darwin-arm64/*/koffi.node -verify_arch arm64
 
       - name: Install renderer dependencies
         run: npm --prefix renderer ci
