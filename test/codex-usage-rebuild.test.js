@@ -207,6 +207,52 @@ zstdTest('Codex 两个目录的压缩和普通日志跨批次去重，恢复普�
   assert.equal(store.get('usageDaily')['codex:' + localDayKey(EVENTS.B.ts)].total, 71);
 });
 
+test('压缩帧检查可跨任意读取边界，必须读完末块、校验和及后续帧', () => {
+  const { createFrameValidator } = require('../src/main/providers/codex/compressed');
+  // 构造块边界，校验和内容由原生解码器负责。第一帧含原始块和 RLE 末块。
+  const magic = [0x28, 0xb5, 0x2f, 0xfd];
+  const first = Buffer.from([...magic, 0x24, 6, 16, 0, 0, 65, 66, 35, 0, 0, 67, 0, 0, 0, 0]);
+  const second = Buffer.from([...magic, 0x20, 0, 1, 0, 0]);
+  const both = Buffer.concat([first, second]);
+  function check(bytes, size) {
+    const frame = createFrameValidator();
+    for (const value of bytes) frame.check(Buffer.from([value]));
+    frame.finish(size);
+  }
+  check(both, 6);
+  assert.throws(() => check(both, 5), /Incomplete/);
+  for (let length = 0; length < both.length; length++) {
+    if (length === first.length) continue;
+    assert.throws(() => check(both.subarray(0, length), 6), /Incomplete/);
+  }
+});
+
+zstdTest('Codex 流式压缩未声明原始长度时，截断末块仍须拒绝整次提交', async t => {
+  const { base, sessions, archived } = makeTempRoots();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const file = path.join(archived, 'rollout-stream.jsonl.zst');
+  const compressor = require('node:zlib').createZstdCompress();
+  const chunks = [];
+  compressor.on('data', chunk => chunks.push(chunk));
+  const done = require('node:events').once(compressor, 'end');
+  for (let i = 0; i < 1500; i++) compressor.write(usageLine({ ...EVENTS.A, total: i + 1 }));
+  compressor.end(usageLine(EVENTS.B));
+  await done;
+  const data = Buffer.concat(chunks);
+  assert.equal(data[4] & 0xe0, 0, '流式帧头应省略原始长度');
+  const store = makeCloneStore({});
+  const sync = () => rebuildCodexUsage({ store, activeRoot: sessions, archiveRoot: archived, nowMs: NOW_MS });
+  // 部分 Node 版本会再写入一个 9 字节的空帧，同时验证截断数据块和截断流尾。
+  for (const cut of [12, 1]) {
+    fs.writeFileSync(file, data.subarray(0, -cut));
+    await assert.rejects(sync(), { code: 'CODEX_ZSTD_INVALID' });
+  }
+  assert.equal(store.writes, 0);
+  fs.writeFileSync(file, data);
+  assert.equal((await sync()).records, 1501);
+  assert.equal(store.writes, 1);
+});
+
 zstdTest('Codex 压缩归档损坏或截断时整次重建不提交', async t => {
   const { base, sessions, archived } = makeTempRoots();
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));

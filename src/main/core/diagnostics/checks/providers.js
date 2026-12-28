@@ -4,7 +4,7 @@ const { fetchBalance: defaultFetchBalance } = require('../../../providers/deepse
 const { UsageFetcher: DefaultUsageFetcher } = require('../../../providers/deepseek/usage');
 const { tokenExpiryMs: defaultTokenExpiryMs, DEFAULT_AUTH_PATH } = require('../../../providers/codex/auth');
 const { parseRolloutLine, resolveCodexLogRoots, PLAIN_MATCH: codexMatch } = require('../../../providers/codex/locallog');
-const { COMPRESSED_MATCH, frameSize } = require('../../../providers/codex/compressed');
+const { COMPRESSED_MATCH, readFrameHeader } = require('../../../providers/codex/compressed');
 const { DEFAULT_CRED_PATH } = require('../../../providers/kimi/auth');
 const { parseWireLine, resolveKimiLogRoots, MATCH: kimiMatch } = require('../../../providers/kimi/locallog');
 const { wslDistroFromPath } = require('../../../providers/kimi/wsl-roots');
@@ -185,7 +185,7 @@ function compressedSample(roots, fsApi, pathApi) {
     try {
       fd = fsApi.openSync(file, 'r');
       const count = fsApi.readSync(fd, header, 0, header.length, 0);
-      frameSize(header.subarray(0, count));
+      if (!readFrameHeader(header.subarray(0, count))) throw new Error('Incomplete Zstandard frame header');
     } catch (_) {
       return { status: 'fail', errorCode: 'CODEX_ZSTD_INVALID', summary: 'Codex 压缩日志不可读或帧头不完整，请检查文件。', metadata };
     } finally {

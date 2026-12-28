@@ -5,19 +5,69 @@ const { DEFAULT_MAX_LOGICAL_LINE_BYTES, incrementDiagnostic } = require('../../c
 
 const COMPRESSED_MATCH = /rollout-.*\.jsonl\.zst$/i;
 
-// Codex 每个文件使用一个 Zstandard 帧。解码器遇到截断的帧可能直接结束，
-// 有声明长度时还需核对输出字节数。帧头布局见 RFC 8878 §3.1.1.1。
-function frameSize(bytes) {
-  if (bytes.length < 5 || bytes.readUInt32LE(0) !== 0xfd2fb528) throw new Error('Invalid Zstandard frame');
+// 返回 null 表示帧头尚未读完。帧头完整时也可能没有声明原始长度（RFC 8878 §3.1.1.1）。
+function readFrameHeader(bytes) {
+  if (bytes.length < 5) return null;
+  if (bytes.readUInt32LE(0) !== 0xfd2fb528) throw new Error('Invalid Zstandard frame');
   const flags = bytes[4];
   if (flags & 8) throw new Error('Reserved Zstandard frame header bit');
   const single = (flags & 32) !== 0;
   const offset = (single ? 5 : 6) + [0, 1, 2, 4][flags & 3];
   const width = [single ? 1 : 0, 2, 4, 8][flags >> 6];
-  if (bytes.length < offset + width) throw new Error('Incomplete Zstandard frame header');
-  if (!width) return null;
-  if (width === 8) return Number(bytes.readBigUInt64LE(offset));
-  return bytes.readUIntLE(offset, width) + (width === 2 ? 256 : 0);
+  if (bytes.length < offset + width) return null;
+  let size = null;
+  if (width === 8) size = Number(bytes.readBigUInt64LE(offset));
+  else if (width) size = bytes.readUIntLE(offset, width) + (width === 2 ? 256 : 0);
+  return { bytes: offset + width, checksumBytes: flags & 4 ? 4 : 0, size };
+}
+
+// Node 解码器可能在截断处正常结束。沿压缩流检查每一帧的块边界和末块标记，
+// 仅拼接跨读取边界的帧头或块头，实际解码和校验和验证由 zlib 完成。
+function createFrameValidator() {
+  let header = null;
+  let partial = Buffer.alloc(0);
+  let frames = 0;
+  let declared = 0;
+  let remaining = 0;
+  let last = false;
+  function check(chunk) {
+    const data = partial.length ? Buffer.concat([partial, chunk]) : chunk;
+    let pos = 0;
+    while (pos < data.length) {
+      if (!header) {
+        header = readFrameHeader(data.subarray(pos));
+        if (!header) break;
+        pos += header.bytes;
+        if (header.size === null) declared = null;
+        else if (declared !== null) declared += header.size;
+      }
+      if (!remaining) {
+        if (pos + 3 > data.length) break;
+        const block = data.readUIntLE(pos, 3);
+        pos += 3;
+        const type = (block >> 1) & 3;
+        if (type === 3) throw new Error('Reserved Zstandard block type');
+        // RFC 8878 §3.1.1.2 中 RLE 块只存储一个字节。
+        remaining = type === 1 ? 1 : block >> 3;
+        last = !!(block & 1);
+        if (last) remaining += header.checksumBytes;
+      }
+      const consumed = Math.min(data.length - pos, remaining);
+      pos += consumed;
+      remaining -= consumed;
+      if (last && !remaining) {
+        frames++;
+        header = null;
+      }
+    }
+    partial = data.subarray(pos);
+  }
+  function finish(decodedBytes) {
+    if (!frames || header || partial.length || (declared !== null && declared !== decodedBytes)) {
+      throw new Error('Incomplete Zstandard frame');
+    }
+  }
+  return { check, finish };
 }
 
 // 压缩归档只在完整重建时顺序读取一次。保留解压后的换行位置和文件头，
@@ -29,15 +79,17 @@ async function readCompressedRollout(candidate, { headLimit, hash, diagnostics, 
   const cursor = { offset: 0, size: 0, mtimeMs: candidate.mtimeMs, lastEventFingerprint: null };
   const head = Buffer.alloc(headLimit);
   const limit = DEFAULT_MAX_LOGICAL_LINE_BYTES;
-  let expected;
+  const frame = createFrameValidator();
   let pending = Buffer.alloc(0);
   let discard = false;
   try {
     const input = fs.createReadStream(candidate.filePath);
-    input.once('data', chunk => {
-      try { expected = frameSize(chunk); } catch (_) { input.destroy(new Error('Invalid frame header')); }
-    });
-    await pipeline(input, zlib.createZstdDecompress({ chunkSize: 65536 }), async chunks => {
+    await pipeline(input, async function* validate(chunks) {
+      for await (const chunk of chunks) {
+        frame.check(chunk);
+        yield chunk;
+      }
+    }, zlib.createZstdDecompress({ chunkSize: 65536 }), async chunks => {
       for await (const chunk of chunks) {
         if (cursor.size < headLimit) chunk.copy(head, cursor.size, 0, headLimit - cursor.size);
         let start = 0;
@@ -60,9 +112,7 @@ async function readCompressedRollout(candidate, { headLimit, hash, diagnostics, 
         cursor.size += chunk.length;
       }
     });
-    if (expected === undefined || (expected !== null && cursor.size !== expected)) {
-      throw new Error('Incomplete Zstandard frame');
-    }
+    frame.finish(cursor.size);
   } catch (error) {
     if (['EACCES', 'EPERM', 'ENOENT', 'EIO'].includes(error.code)) throw error;
     throw Object.assign(new Error('Invalid compressed rollout'), { code: 'CODEX_ZSTD_INVALID' });
@@ -73,4 +123,4 @@ async function readCompressedRollout(candidate, { headLimit, hash, diagnostics, 
   return cursor;
 }
 
-module.exports = { COMPRESSED_MATCH, readCompressedRollout, frameSize };
+module.exports = { COMPRESSED_MATCH, readCompressedRollout, readFrameHeader, createFrameValidator };
