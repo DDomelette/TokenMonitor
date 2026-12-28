@@ -30,7 +30,12 @@ function terminalResult(definition, status, fields = {}) {
     summary: typeof fields.summary === 'string' ? fields.summary : '',
     metadata: fields.metadata && typeof fields.metadata === 'object' ? fields.metadata : {}
   });
-  if (status === 'fail') result.errorCode = safeCode(fields.errorCode);
+  if (status === 'fail') {
+    result.errorCode = safeCode(fields.errorCode);
+    if (['LOCAL_LOG_SHORTENED', 'LOCAL_LOG_UNAVAILABLE', 'KIMI_LOGS_DEFERRED'].includes(result.errorCode)) {
+      result.guideId = 'history-sync';
+    }
+  }
   return result;
 }
 

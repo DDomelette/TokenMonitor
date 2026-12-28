@@ -297,11 +297,14 @@ function startScheduler({
           ensureState(provider).lastFetchedAt = Date.now();
         }
         const st = ensureState(provider);
-        const status = batch.localLogStatus;
-        const statusChanged = status && (status.state !== st.localLogStatus?.state
-          || status.lastRecordAt !== st.localLogStatus?.lastRecordAt
-          || status.deferredFiles !== st.localLogStatus?.deferredFiles);
-        if (status) st.localLogStatus = status;
+        const status = batch.shortenedFiles
+          ? { ...batch.localLogStatus, state: 'unavailable', shortenedFiles: batch.shortenedFiles }
+          : batch.localLogStatus;
+        const statusChanged = status?.state !== st.localLogStatus?.state
+          || status?.lastRecordAt !== st.localLogStatus?.lastRecordAt
+          || status?.deferredFiles !== st.localLogStatus?.deferredFiles
+          || status?.shortenedFiles !== st.localLogStatus?.shortenedFiles;
+        st.localLogStatus = status;
         const recovered = recordChannelRecovery(provider, 'localLog', false);
         if (changed || recovered || statusChanged) touch(provider.id, changed ? 'localLog' : 'status');
         const scanComplete = Array.isArray(batch) || batch.complete !== false;

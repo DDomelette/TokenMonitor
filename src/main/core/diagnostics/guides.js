@@ -3,6 +3,7 @@ const path = require('node:path');
 
 const GUIDE_FILES = Object.freeze({
   'app-runtime': 'app-runtime.md',
+  'history-sync': 'history-sync.md',
   'storage-user-data': 'storage-user-data.md',
   'storage-config': 'storage-config.md',
   'windows-acrylic': 'windows-acrylic.md',

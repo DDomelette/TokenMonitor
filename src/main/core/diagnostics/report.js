@@ -63,6 +63,10 @@ const SCHEDULER_METADATA_SCHEMA = Object.freeze({
   lastFetchedAt: LEAF,
   stale: LEAF
 });
+const HISTORY_METADATA_SCHEMA = Object.freeze({
+  completedAt: LEAF, compressedFiles: LEAF, missingDays: LEAF, reducedDays: LEAF, missingFiles: LEAF,
+  shortenedFiles: LEAF, deferredFiles: LEAF, usageMonthsFailed: LEAF, costMonthsFailed: LEAF
+});
 const EMPTY_METADATA_SCHEMA = Object.freeze({});
 
 function readOwnDataProperty(source, key) {
@@ -129,6 +133,7 @@ function redactText(value, options = {}) {
 function metadataSchemaForId(id) {
   if (typeof id !== 'string') return EMPTY_METADATA_SCHEMA;
   if (id.startsWith('scheduler.')) return SCHEDULER_METADATA_SCHEMA;
+  if (id.startsWith('history.')) return HISTORY_METADATA_SCHEMA;
   return METADATA_SCHEMAS[id] || EMPTY_METADATA_SCHEMA;
 }
 

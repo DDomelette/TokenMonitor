@@ -143,6 +143,7 @@ async function readLocalLog(ctx, opts) {
   let catchingUp = false;
   let fileCount = 0;
   let deferredFiles = 0;
+  let shortenedFiles = 0;
   const priorUsage = [];
   let lastRecordAt = 0;
   const records = [];
@@ -155,6 +156,7 @@ async function readLocalLog(ctx, opts) {
     if (sizes) catchingUp = true;
     const batch = await scanFileBatch({
       root, canAccessPath, match: MATCH, pendingCursors: cursors,
+      preserveOffsets: !opts?.retainAll,
       validateCursor(cursor, stat) {
         if (!cursor.relocated) return;
         // 迁移可能缩短旧文件。保留原位置，不把该文件从头入账，也不阻断其他会话。
@@ -197,12 +199,13 @@ async function readLocalLog(ctx, opts) {
       yieldToLoop: opts && opts.yieldToLoop
     });
     fileCount += batch.fileCount || 0;
+    shortenedFiles += batch.shortenedFiles || 0;
     records.push(...batch.records);
     complete = complete && batch.complete !== false;
     bytesRead += batch.bytesRead;
   }
   if (deferredFiles && (deferredFiles === fileCount || opts?.retainAll)) {
-    throw incompleteSource('kimi');
+    throw incompleteSource('kimi', { deferredFiles });
   }
   if (opts?.retainAll && skippedWslPath) {
     const distros = [...unavailableWslDistros];
@@ -230,6 +233,8 @@ async function readLocalLog(ctx, opts) {
   }
   if (Object.keys(changes).length) commitLogState(store, changes);
   const result = { records, complete, bytesRead };
+  if (deferredFiles) result.deferredFiles = deferredFiles;
+  if (shortenedFiles) result.shortenedFiles = shortenedFiles;
   if (boundaries) {
     for (const cursor of Object.values(cursors)) lastRecordAt = Math.max(lastRecordAt, cursor.lastUsageAt || 0);
     const offline = roots.some(root => !accessibleRoots.includes(root) && !wslDistroFromPath(root)

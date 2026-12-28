@@ -5,8 +5,10 @@ const { summarizeProviderError } = require('./provider-error-summary');
 const { UsageFetcher } = require('../providers/deepseek/usage');
 const { httpGet } = require('./http');
 const { SYSTEM_PROXY_VALUE, resolveElectronSystemProxy } = require('./proxy-settings');
+const { coverageCounts } = require('./log-state');
+const { LABELS, SYNC_ERRORS, syncErrorCode, describeCoverage, createHistorySyncStatus } = require('./history-sync-status');
 
-async function runHistorySync(deps, sendProgress) {
+async function runHistorySync(deps, historySyncStatus, sendProgress) {
   const readStore = (k) => deps.store.get(k);
   const writeStore = (k, v) => deps.store.set(k, v);
   const runLocalLogExclusive = (providerId, operation) =>
@@ -15,30 +17,31 @@ async function runHistorySync(deps, sendProgress) {
       : operation();
   const summary = {};
   const warnings = [];
-  const providerLabels = { deepseek: 'DeepSeek', codex: 'Codex', kimi: 'Kimi', dsh: 'DeepSeek Harness' };
 
   function describeSyncError(error) {
-    if (error?.code === 'RETENTION_CHANGED') return '同步期间保留天数已更改，请重新同步';
-    if (error && error.code === 'LOCAL_LOG_SOURCE_INCOMPLETE') return '日志来源不完整，已保留原有统计';
-    if (error && error.code === 'LOCAL_LOG_RESCAN_INCOMPLETE') return '本机日志扫描未在限定轮次内完成';
+    const code = syncErrorCode(error?.code);
+    if (code !== 'HISTORY_SYNC_FAILED') {
+      return [describeCoverage(error.coverage), SYNC_ERRORS[code]].filter(Boolean).join('，');
+    }
     if (/Codex usage migration failed/i.test(String((error && error.message) || ''))) return '本机日志读取失败';
     return summarizeProviderError(error);
   }
 
   function skipProvider(providerId, error) {
-    const label = providerLabels[providerId] || providerId;
+    const label = LABELS[providerId];
     const detail = describeSyncError(error);
-    summary[providerId] = { skipped: true, reason: 'failed' };
+    const errorCode = syncErrorCode(error?.code);
+    summary[providerId] = { skipped: true, reason: 'failed', errorCode, coverage: coverageCounts(error?.coverage) };
     warnings.push(label + ' 历史同步失败，已跳过：' + detail + '。');
     try {
       console.warn('[sync:history] ' + providerId + ' failed: '
-        + (error && error.code ? error.code + ': ' : '') + detail);
+        + errorCode + ': ' + detail);
     } catch (_) { /* 日志失败不影响同步 */ }
   }
 
   function wslSkipWarning(distros) {
     const scope = Array.isArray(distros) && distros.length ? '（' + distros.join('、') + '）' : '';
-    return '在 WSL' + scope + ' 中未找到 Kimi 日志，对应程序可能未启动或已不再使用；已跳过该来源，现有 Kimi 历史已保留。';
+    return 'WSL' + scope + ' 中的 Kimi 日志暂不可用，已跳过该来源并保留原有统计。';
   }
 
   try {
@@ -57,6 +60,9 @@ async function runHistorySync(deps, sendProgress) {
         writeStore,
         onProgress: sendProgress
       });
+      if (summary.deepseek.monthsFailed.length) {
+        warnings.push('DeepSeek 部分月份用量未更新，保留已有记录。');
+      }
       if (summary.deepseek.costMonthsFailed.length) {
         warnings.push('DeepSeek 部分月份费用未更新，保留已有记录。');
       }
@@ -72,14 +78,18 @@ async function runHistorySync(deps, sendProgress) {
   try {
     const codexProvider = deps.registry.get('codex');
     if (codexProvider && typeof codexProvider.readLocalLog === 'function') {
+      const seenFingerprints = new Set();
       summary.codex = deps.codexUsageRuntime
         ? await deps.codexUsageRuntime.rebuild({ onProgress: sendProgress })
         : await runLocalLogExclusive('codex', () => rescanLocalLogs({
           providerId: 'codex',
           store: deps.store,
-          readLocalLog: (store) => codexProvider.readLocalLog({ store }, { retainAll: true }),
+          readLocalLog: (store) => codexProvider.readLocalLog({ store }, { retainAll: true, seenFingerprints }),
           onProgress: sendProgress
         }));
+      if (summary.codex.catchUpErrorCode) {
+        warnings.push('Codex 历史已提交，后续增量补扫失败，将在下次轮询时重试。');
+      }
     } else {
       summary.codex = { daysRebuilt: 0, earliestDate: null, skipped: true };
     }
@@ -87,8 +97,7 @@ async function runHistorySync(deps, sendProgress) {
     skipProvider('codex', error);
   }
 
-  // Kimi 单独隔离:全量重建遇到不可用的 WSL 源时，事务性回滚本轮重建，
-  // 保留已有历史并改走分批增量追加可读来源，把缺失来源作为提示返回。
+  // WSL 离线或桌面迁移出现短文件时，保留历史，按旧游标增量读取可用会话。
   try {
     const kimiProvider = deps.registry.get('kimi');
     if (kimiProvider && typeof kimiProvider.readLocalLog === 'function') {
@@ -106,27 +115,33 @@ async function runHistorySync(deps, sendProgress) {
             onProgress: sendProgress
           });
         } catch (error) {
-          if (!error || error.code !== 'WSL_LOG_ROOT_UNAVAILABLE') throw error;
+          const wsl = error?.code === 'WSL_LOG_ROOT_UNAVAILABLE';
+          const coverage = coverageCounts(error?.coverage);
+          const deferred = error?.code === 'LOCAL_LOG_SOURCE_INCOMPLETE' && coverage.deferredFiles
+            && !coverage.shortenedFiles && readStore('localLogMigrations.kimiTotalIncludesCached');
+          if (!wsl && !deferred) throw error;
           const wslDistros = Array.isArray(error.wslDistros) ? error.wslDistros : [];
+          const skipped = { skipped: true, reason: wsl ? 'wsl-unavailable' : 'incomplete', wslDistros, coverage };
           try {
             const incremental = await scanLocalLogIncremental({
               providerId: 'kimi',
               readLocalLog: () => kimiProvider.readLocalLog({ store: deps.store }),
               onProgress: sendProgress
             });
-            return { skipped: true, reason: 'wsl-unavailable', wslDistros, incremental };
+            return { ...skipped, incremental };
           } catch (incrementalError) {
             return {
-              skipped: true,
-              reason: 'wsl-unavailable',
-              wslDistros,
+              ...skipped,
+              coverage: { ...coverage, ...coverageCounts(incrementalError?.coverage) },
               incrementalError: describeSyncError(incrementalError)
             };
           }
         }
       });
-      if (summary.kimi && summary.kimi.reason === 'wsl-unavailable') {
-        warnings.push(wslSkipWarning(summary.kimi.wslDistros));
+      if (summary.kimi.skipped) {
+        if (summary.kimi.reason === 'wsl-unavailable') warnings.push(wslSkipWarning(summary.kimi.wslDistros));
+        const detail = describeCoverage({ ...summary.kimi.coverage, ...summary.kimi.incremental });
+        if (detail) warnings.push('Kimi ' + detail + '，已保留原有统计。');
         if (summary.kimi.incrementalError) {
           warnings.push('Kimi 本机日志增量追加失败，稍后会自动重试：' + summary.kimi.incrementalError + '。');
         }
@@ -160,7 +175,15 @@ async function runHistorySync(deps, sendProgress) {
     skipProvider('dsh', error);
   }
 
+  try {
+    historySyncStatus.record(summary);
+  } catch (_) {
+    warnings.push('本次同步的诊断记录未能保存，请检查磁盘空间和写入权限。');
+  }
   if (warnings.length) summary.warnings = warnings;
+  try {
+    await deps.diagnostics?.refreshHistory?.();
+  } catch (_) { /* 诊断窗口关闭或刷新失败，不影响已提交的同步结果。 */ }
 
   // 历史保留提示:最早日期落在保留窗口外时给出建议天数(只提示不擅改)
   const historyDays = deps.store.get('data.historyDays');
@@ -194,13 +217,14 @@ async function runHistorySync(deps, sendProgress) {
 
 // 两个入口同时请求时共享同一次扫描，每个调用方都能收到进度。
 function createHistorySyncService(deps) {
+  const historySyncStatus = deps.historySyncStatus || createHistorySyncStatus(deps.store);
   let running = null;
   const listeners = new Set();
   return async function sync(onProgress) {
     listeners.add(onProgress);
     try {
       if (!running) {
-        running = runHistorySync(deps, progress => {
+        running = runHistorySync(deps, historySyncStatus, progress => {
           for (const listener of listeners) listener?.(progress);
         }).finally(() => { running = null; });
       }

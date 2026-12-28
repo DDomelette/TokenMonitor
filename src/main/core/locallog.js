@@ -93,6 +93,7 @@ async function scanCandidateBatch({
   canAccessPath,
   getCursor,
   validateCursor,
+  preserveOffsets,
   diagnostics,
   nowMs,
   chunkBytes,
@@ -108,6 +109,7 @@ async function scanCandidateBatch({
   const yieldBlock = typeof yieldToLoop === 'function' ? yieldToLoop : defaultYieldToLoop;
   let complete = true;
   let bytesRead = 0;
+  let shortenedFiles = 0;
 
   for (const candidate of candidates || []) {
     if (remainingBudget <= 0) {
@@ -132,6 +134,12 @@ async function scanCandidateBatch({
 
     // 单个迁移中的文件可以暂缓，其余会话仍在同一批中提交。
     if (validateCursor && validateCursor(cursor, stat, identity) === false) continue;
+    // 同步后的轮询仍在原账本上追加。短文件可能只是旧文件的前半段，
+    // 从零重读会把已入账的行再加一遍。等文件恢复，其余文件正常采集。
+    if (preserveOffsets && stat.size < (candidate.previousOffset ?? cursor.offset)) {
+      shortenedFiles++;
+      continue;
+    }
     let replaced;
     if (isReplaced) {
       replaced = await isReplaced(candidate, cursor, stat);
@@ -308,7 +316,7 @@ async function scanCandidateBatch({
     if (failure) throw failure;
   }
 
-  return { records, complete, bytesRead };
+  return { records, complete, bytesRead, ...(shortenedFiles ? { shortenedFiles } : {}) };
 }
 
 // 兼容包装:单目录路径游标扫描(Kimi 与旧版 Codex 行为)。
@@ -324,6 +332,7 @@ async function scanFileBatch({
   onUsage,
   pendingCursors,
   validateCursor,
+  preserveOffsets,
   providerId,
   parseLine,
   diagnostics,
@@ -363,6 +372,7 @@ async function scanFileBatch({
       candidates,
       canAccessPath,
       validateCursor,
+      preserveOffsets,
       parseLine,
       onRecord({ record, cursor, identity, records }) {
         if (record) {

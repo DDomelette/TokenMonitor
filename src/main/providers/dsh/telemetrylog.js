@@ -75,6 +75,7 @@ async function scanTelemetryBatch({ store, root, parseLine, diagnostics, nowMs, 
 
   const result = await scanCandidateBatch({
     candidates,
+    preserveOffsets: true,
     parseLine,
     onRecord({ record, cursor, records }) {
       if (record && record.eventFingerprint) {

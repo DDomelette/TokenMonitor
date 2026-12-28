@@ -3,6 +3,8 @@ const { createStorageChecks } = require('./checks/storage');
 const { createWindowsChecks, collectWindowsCapabilities } = require('./checks/windows');
 const { createNetworkChecks, captureProxySnapshot } = require('./checks/network');
 const { createProviderChecks } = require('./checks/providers');
+const { createHistoryChecks } = require('./checks/history');
+const { LABELS } = require('../history-sync-status');
 const { createDiagnosticsController } = require('./controller');
 const { createRunSnapshot } = require('./runner');
 
@@ -18,7 +20,8 @@ const SCHEDULER_CHANNELS = new Set(['balance', 'usage', 'quota', 'localLog']);
 const SCHEDULER_GUIDES = Object.freeze({
   deepseek: 'deepseek-session',
   codex: 'codex-auth',
-  kimi: 'kimi-auth'
+  kimi: 'kimi-auth',
+  dsh: 'history-sync'
 });
 const CONTROLLER_METHODS = Object.freeze(['start', 'copy', 'openGuide', 'dispose']);
 
@@ -53,6 +56,7 @@ function validatedController(value) {
       if (typeof implementation !== 'function') return null;
       api[method] = implementation.bind(value);
     }
+    if (typeof value.refreshHistory === 'function') api.refreshHistory = value.refreshHistory.bind(value);
   } catch (_) {
     return null;
   }
@@ -187,13 +191,29 @@ function createSchedulerChecks(scheduler) {
   return ids.map((providerId) => ({
     id: `scheduler.${providerId}`,
     group: 'Scheduler',
-    title: 'Scheduler provider observation',
+    title: Object.hasOwn(LABELS, providerId) ? LABELS[providerId] + ' 后台采集' : 'Scheduler provider observation',
     guideId: SCHEDULER_GUIDES[providerId] || 'app-runtime',
     phase: 'final',
     timeoutMs: 3000,
     run: () => {
       const source = readSchedulerSnapshot(scheduler).find((item) => ownValue(item, 'id') === providerId) || {};
       const category = schedulerErrorCategory(ownValue(source, 'lastError'));
+      const log = ownValue(source, 'localLogStatus');
+      const shortened = ownValue(log, 'shortenedFiles');
+      if (category === 'healthy' && Number.isSafeInteger(shortened) && shortened > 0) {
+        return { status: 'fail', errorCode: 'LOCAL_LOG_SHORTENED',
+          summary: shortened + ' 个日志文件变短，已保留原读取位置，请检查文件是否复制完整。' };
+      }
+      if (providerId === 'kimi' && category === 'healthy') {
+        const deferred = ownValue(log, 'deferredFiles');
+        if (ownValue(log, 'state') === 'unavailable') {
+          return { status: 'fail', errorCode: 'LOCAL_LOG_UNAVAILABLE', summary: 'Kimi 的部分本机日志目录不可用，请检查磁盘和目录权限。' };
+        }
+        if (Number.isSafeInteger(deferred) && deferred > 0) {
+          return { status: 'fail', errorCode: 'KIMI_LOGS_DEFERRED',
+            summary: 'Kimi 有 ' + deferred + ' 个迁移后的日志变短，已暂缓读取，其他会话仍可采集。' };
+        }
+      }
       return category === 'healthy'
         ? { status: 'pass', summary: schedulerSummary(category), metadata: safeSchedulerMetadata(source) }
         : {
@@ -235,18 +255,14 @@ function createDiagnostics(dependencies = {}) {
   const windows = invokeFactory('windows', factories.windows || createWindowsChecks, deps.windows || {}, 'windows-acrylic', 'windows');
   const network = invokeFactory('network', factories.network || createNetworkChecks, deps.network || {}, 'network-proxy', 'remote');
   const providers = invokeFactory('providers', factories.providers || createProviderChecks, deps.providers || {}, 'app-runtime', 'remote');
+  const history = createHistoryChecks(deps);
   const scheduler = createSchedulerChecks(deps.scheduler);
   const createRunScope = () => Object.freeze({
     proxy: captureProxySnapshot(deps.network || {}),
     windows: collectWindowsCapabilities(deps.windows || {})
   });
-  const expectedCheckIds = RUNTIME_PREDECESSOR_IDS.concat(
-    storage.map((check) => check.id),
-    windows.map((check) => check.id),
-    network.map((check) => check.id),
-    providers.map((check) => check.id),
-    scheduler.map((check) => check.id)
-  );
+  const observations = history.concat(storage, windows, network, providers, scheduler);
+  const expectedCheckIds = RUNTIME_PREDECESSOR_IDS.concat(observations.map(check => check.id));
   const runtime = invokeFactory(
     'runtime',
     factories.runtime || createRuntimeChecks,
@@ -258,13 +274,13 @@ function createDiagnostics(dependencies = {}) {
   let selfCheck = runtime.find((check) => check.id === 'runtime.self-check');
   if (runtimePredecessors.map((check) => check.id).join('\n') !== RUNTIME_PREDECESSOR_IDS.join('\n')) {
     runtimePredecessors = [fallbackCheck('runtime')];
-    const fallbackExpected = runtimePredecessors.concat(storage, windows, network, providers, scheduler).map((check) => check.id);
+    const fallbackExpected = runtimePredecessors.concat(observations).map((check) => check.id);
     selfCheck = fallbackSelfCheck(fallbackExpected);
   } else if (!selfCheck || selfCheck.phase !== 'final') {
     selfCheck = fallbackSelfCheck(expectedCheckIds);
   }
 
-  const checks = runtimePredecessors.concat(storage, windows, network, providers, scheduler, selfCheck);
+  const checks = runtimePredecessors.concat(observations, selfCheck);
   try {
     createRunSnapshot('diagnostics-assembly-contract', checks);
   } catch (_) {

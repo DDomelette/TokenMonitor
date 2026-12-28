@@ -1,4 +1,4 @@
-const { assertDayCoverage, assertCursorCoverage } = require('../../core/log-state');
+const { incompleteSource, cursorGaps } = require('../../core/log-state');
 // Codex 归档日志用量的事务性影子重建。
 // 先在独立内存影子 store 中联合扫描活动/归档两个目录,得到完整 codex:* 日汇总与
 // UUID 游标,再通过一次 `store.store = nextStore` 提交,绝不分步写入。
@@ -12,6 +12,8 @@ const CURSOR_KEY = 'localLogCursors.codex';
 const USAGE_DAILY_KEY = 'usageDaily';
 const CODEX_PREFIX = 'codex:';
 const MAX_CODEX_REBUILD_PASSES = 10000;
+// 大型历史重建减少目录重复枚举。每次文件读取仍限于小块，块之间让出事件循环。
+const REBUILD_SCAN_BYTES = 32 * 1024 * 1024;
 
 function positiveInteger(value, fallback) {
   const number = Number(value);
@@ -56,7 +58,7 @@ async function buildCodexShadow({
   archiveRoot,
   nowMs,
   chunkBytes,
-  maxBytesPerScan,
+  maxBytesPerScan = REBUILD_SCAN_BYTES,
   maxPasses,
   scanBatch,
   onProgress
@@ -77,10 +79,21 @@ async function buildCodexShadow({
   let passes = 0;
   let records = 0;
   let bytesRead = 0;
+  let compressedFiles = 0;
   let complete = false;
+
+  // 归档按文件汇总，不将全部解压后的事件留在最后一批中。
+  function aggregate(rows) {
+    records += rows.length;
+    if (rows.length) shadow.set(
+      USAGE_DAILY_KEY,
+      mergeDailyUsage(shadow.get(USAGE_DAILY_KEY), rollupDaily(rows, diagnostics, nowMs))
+    );
+  }
 
   while (passes < limit) {
     passes += 1;
+    const before = records;
     const batch = await scan({
       store: shadow,
       mode: 'uuid',
@@ -88,21 +101,20 @@ async function buildCodexShadow({
       nowMs,
       chunkBytes,
       maxBytesPerScan,
-      seenFingerprints
+      seenFingerprints,
+      includeCompressed: true,
+      onCompressedFile(count, rows) {
+        aggregate(rows);
+        compressedFiles = count;
+        onProgress?.({ stage: 'codex', detail: '已读取 ' + count + ' 个压缩日志' });
+      }
     });
-
-    const batchRecords = (batch && batch.records) || [];
-    records += batchRecords.length;
+    aggregate(batch?.records || []);
     bytesRead += Number(batch && batch.bytesRead) || 0;
-
-    shadow.set(
-      USAGE_DAILY_KEY,
-      mergeDailyUsage(shadow.get(USAGE_DAILY_KEY), rollupDaily(batchRecords, diagnostics, nowMs))
-    );
 
     complete = !!(batch && batch.complete);
     if (typeof onProgress === 'function') {
-      onProgress({ stage: 'codex', detail: 'pass ' + passes + ', +' + batchRecords.length, passes, records, bytesRead, complete });
+      onProgress({ stage: 'codex', detail: 'pass ' + passes + ', +' + (records - before), passes, records, bytesRead, complete });
     }
     if (complete) break;
   }
@@ -122,7 +134,8 @@ async function buildCodexShadow({
   return {
     usageDaily,
     cursors,
-    summary: buildSummary(usageDaily, passes, records, diagnostics, bytesRead)
+    summary: { ...buildSummary(usageDaily, passes, records, diagnostics, bytesRead),
+      ...(compressedFiles ? { compressedFiles } : {}) }
   };
 }
 
@@ -140,9 +153,19 @@ function replaceCodexSnapshot(store, shadow, verifyCoverage = false) {
     && typeof nextStore[USAGE_DAILY_KEY] === 'object'
     ? nextStore[USAGE_DAILY_KEY]
     : {};
+  let reducedDays = 0;
   if (verifyCoverage) {
-    assertDayCoverage('codex', usageDaily, shadow.usageDaily);
-    assertCursorCoverage('codex', nextStore.localLogCursors?.codex, shadow.cursors, { identity: rolloutIdentity });
+    const gaps = cursorGaps(nextStore.localLogCursors?.codex, shadow.cursors, { identity: rolloutIdentity });
+    let missingDays = 0;
+    for (const [key, saved] of Object.entries(usageDaily)) {
+      if (!key.startsWith(CODEX_PREFIX)) continue;
+      if (!Object.hasOwn(shadow.usageDaily, key)) missingDays++;
+      else if (shadow.usageDaily[key].total < saved?.total) reducedDays++;
+    }
+    // 覆盖完整时允许去重重算下调旧值。真正缺失的日期、文件或截断仍阻止整次提交。
+    if (missingDays || gaps.missingFiles || gaps.shortenedFiles || gaps.deferredFiles) {
+      throw incompleteSource('codex', { missingDays, ...gaps });
+    }
   }
   Object.keys(usageDaily).forEach((key) => {
     if (key.indexOf(CODEX_PREFIX) === 0) delete usageDaily[key];
@@ -167,6 +190,7 @@ function replaceCodexSnapshot(store, shadow, verifyCoverage = false) {
   nextStore.localLogMigrations = localLogMigrations;
 
   store.store = nextStore;
+  return reducedDays ? { ...shadow.summary, reducedDays } : shadow.summary;
 }
 
 // 构建影子状态后提交,返回 summary。
@@ -176,8 +200,7 @@ async function rebuildCodexUsage({ store, ...buildOptions }) {
   if (days !== store.get?.('data.historyDays')) {
     throw Object.assign(new Error('同步期间保留天数已变更，请重新同步'), { code: 'RETENTION_CHANGED' });
   }
-  replaceCodexSnapshot(store, shadow, true);
-  return shadow.summary;
+  return replaceCodexSnapshot(store, shadow, true);
 }
 
 module.exports = {

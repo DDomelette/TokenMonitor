@@ -33,6 +33,10 @@ const EXPECTED_CHECK_IDS = Object.freeze([
   'runtime.renderer-build',
   'runtime.ipc-roundtrip',
   'runtime.window-references',
+  'history.deepseek',
+  'history.codex',
+  'history.kimi',
+  'history.dsh',
   'storage.user-data-access',
   'storage.store-initialized',
   'storage.config-readable',
@@ -1046,6 +1050,10 @@ test('assembled diagnostics preserves private state, cleans temporary files, and
         UsageFetcher: remote.UsageFetcher,
         httpGet: remote.httpGet
       },
+      historySyncStatus: { read: () => ({
+        codex: { code: 'LOCAL_LOG_PARTIAL', missingDays: 7, reducedDays: 16, path: codexSessionPath },
+        kimi: { code: 'WSL_LOG_ROOT_UNAVAILABLE', deferredFiles: 3, message: sentinels.kimiLog }
+      }) },
       scheduler: {
         getSnapshot: () => ['deepseek', 'codex', 'kimi'].map((id) => ({
           id,
@@ -1096,6 +1104,8 @@ test('assembled diagnostics preserves private state, cleans temporary files, and
     assert.equal(results.some((item) => item.status === 'fail'), true);
     assert.equal(results.filter((item) => item.status === 'fail').every((item) => item.guideId), true);
     assert.equal(results.find((item) => item.id === 'runtime.self-check').status, 'pass');
+    assert.equal(results.find(item => item.id === 'history.codex').errorCode, 'LOCAL_LOG_PARTIAL');
+    assert.equal(results.find(item => item.id === 'history.kimi').metadata.deferredFiles, 3);
     assert.deepEqual(storeAudit.violations, []);
     assert.deepEqual(fsAudit.violations, []);
     assert.equal(fs.readFileSync(codexAuthPath).equals(codexBefore), true);
@@ -1111,6 +1121,8 @@ test('assembled diagnostics preserves private state, cleans temporary files, and
     );
     assert.equal(copied.ok, true);
     assert.equal(copiedReports.length, 1);
+    assert.match(copiedReports[0], /LOCAL_LOG_PARTIAL/);
+    assert.match(copiedReports[0], /missingDays/);
     const forbiddenOutput = [
       ...Object.entries(sentinels).map(([name, value]) => ({ name: `sentinel:${name}`, value })),
       { name: 'temporary-root', value: root },

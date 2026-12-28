@@ -2,18 +2,18 @@
 
 ## 这个检测项检查什么
 
-检查 `~/.codex/sessions` 是否存在且可读。
+检查活动和归档目录的日志是否可读。普通日志按修改时间抽查最多 5 个样本，压缩日志抽查最多 5 个文件头。只发现压缩日志，或普通日志样本中没有用量事件时，用量抽查会显示「已跳过」。完整解压和历史覆盖检查的结果见诊断中心的「历史同步」。
 
 ## 归档日志与用量重建
 
-Codex 会话系统会把旧的 rollout 移入 `~/.codex/archived_sessions`。应用在升级后首次启动时会自动用活动与归档两个目录的全部 rollout 事件级去重重建 Codex 历史用量:
+活动目录 `~/.codex/sessions` 和归档目录 `~/.codex/archived_sessions` 都可能包含 `rollout-*.jsonl` 和 `rollout-*.jsonl.zst`。首次迁移到 UUID 游标以及手动同步历史时，应用会读取两个目录，逐个解压文件并按事件去重。解压内容不会写入磁盘。已完成迁移的用户升级后，请手动同步一次，补齐旧版本没有读取的压缩日志。
 
 - 迁移期间旧统计保持可见,迁移成功前不修改旧数据。
 - 迁移失败不修改旧数据、旧游标或迁移标记,当前进程退回仅扫描活动目录的兼容模式,并在下次启动重试。
-- 日常扫描同时覆盖两个目录,rollout 在目录间移动后按稳定 UUID 从原 offset 续扫。
-- 自定义活动目录沿用 `providers.codex.localLogRoot`;自定义归档目录仅在显式设置 `providers.codex.archivedLogRoot` 时启用。
+- 日常轮询只增量读取两个目录里的普通日志。压缩会话恢复为普通日志后，按同一 UUID 和解压后的读取位置续扫。
+- 自定义活动目录沿用 `providers.codex.localLogRoot`。自定义归档目录仅在显式设置 `providers.codex.archivedLogRoot` 时启用。
 
-只读验收(不写 store、不改日志):
+以下命令可只读核对指定日期的汇总，不修改统计或日志。
 
 ```bash
 npm run verify:codex-archive-usage -- --date 2026-08-09
@@ -21,7 +21,7 @@ npm run verify:codex-archive-usage -- --date 2026-08-09
 
 ## 常见失败原因
 
-会话目录缺失、权限不足或日志已被清理。
+会话目录缺失、权限不足、压缩文件损坏或日志已被清理。
 
 ## 安全检查步骤
 
