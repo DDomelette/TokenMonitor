@@ -6,6 +6,7 @@ const {
   CODEX_ARCHIVE_MIGRATION_KEY
 } = require('./rebuild');
 const { readLocalLog } = require('./locallog');
+const { coverageCounts } = require('../../core/log-state');
 
 const SAFE_CODE_RE = /^[A-Z][A-Z0-9_:-]{0,63}$/;
 const FALLBACK_CODE = 'CODEX_ARCHIVE_MIGRATION_FAILED';
@@ -19,9 +20,10 @@ function safeErrorCode(error) {
     : FALLBACK_CODE;
 }
 
-function codedError(code) {
+function codedError(code, coverage) {
   const error = new Error('Codex usage migration failed');
   error.code = code;
+  if (coverage) error.coverage = coverageCounts(coverage);
   return error;
 }
 
@@ -93,18 +95,20 @@ function createCodexUsageRuntime(options = {}) {
     } catch (error) {
       const code = safeErrorCode(error);
       reportPreCommitFailure(code);
-      if (rejectOnFailure) throw codedError(code);
-      return { migrated: false, skipped: false, errorCode: code };
+      if (rejectOnFailure) throw codedError(code, error?.coverage);
+      return { migrated: false, skipped: false, errorCode: code, coverage: coverageCounts(error?.coverage) };
     }
 
     if (phase !== 'stopped') phase = 'ready';
+    lastErrorCode = null;
+    catchUpErrorCode = null;
     try {
       await incrementalScan({ mode: 'uuid' });
     } catch (error) {
       catchUpErrorCode = safeErrorCode(error);
       if (logger) logger({ code: catchUpErrorCode, phase: 'ready' });
       await notifyCatchUpComplete();
-      if (rejectOnFailure) return summary;
+      if (rejectOnFailure) return { ...summary, catchUpErrorCode };
       return { migrated: true, skipped: false, summary, catchUpErrorCode };
     }
     await notifyCatchUpComplete();
@@ -135,14 +139,19 @@ function createCodexUsageRuntime(options = {}) {
     if (typeof fn !== 'function') {
       return Promise.reject(new TypeError('Codex incremental scan function required'));
     }
-    return enqueue(() => fn({ mode: currentScanMode() }));
+    return enqueue(async () => {
+      const batch = await fn({ mode: currentScanMode() });
+      if (batch?.complete) catchUpErrorCode = null;
+      return batch;
+    });
   }
 
   async function rebuild(options) {
     if (migrationPending && migrationPromise) {
       const result = await migrationPromise;
+      if (result.catchUpErrorCode) return { ...result.summary, catchUpErrorCode: result.catchUpErrorCode };
       if (result.summary) return result.summary;
-      throw codedError(result.errorCode || FALLBACK_CODE);
+      throw codedError(result.errorCode || FALLBACK_CODE, result.coverage);
     }
     if (phase === 'stopped') throw stoppedError();
     return enqueue(() =>
@@ -155,7 +164,8 @@ function createCodexUsageRuntime(options = {}) {
       phase,
       migrationPending,
       compatibilityMode: phase === 'compatibility',
-      lastErrorCode
+      lastErrorCode,
+      catchUpErrorCode
     };
   }
 

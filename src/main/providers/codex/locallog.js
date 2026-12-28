@@ -13,6 +13,7 @@ const {
 } = require('../../core/locallog');
 const { filterUsageDaily } = require('../../core/usage-retention');
 const { mergeDailyUsage } = require('../../core/daily-usage');
+const { COMPRESSED_MATCH, readCompressedRollout } = require('./compressed');
 
 const fsp = fs.promises;
 const HEAD_BYTES_CAP = 4096;
@@ -20,14 +21,15 @@ const HEAD_BYTES_CAP = 4096;
 // ~/.codex/sessions/**/rollout-*.jsonl
 const DEFAULT_ROOT = () => path.join(os.homedir(), '.codex', 'sessions');
 const DEFAULT_ARCHIVE_ROOT = () => path.join(os.homedir(), '.codex', 'archived_sessions');
-const MATCH = /rollout-.*\.jsonl$/;
+const MATCH = /rollout-.*\.jsonl(?:\.zst)?$/i;
+const PLAIN_MATCH = /rollout-.*\.jsonl$/i;
 const CURSOR_KEY = 'localLogCursors.codex';
 // 稳定文件身份:优先取文件名末尾 UUID,退化到完整 basename。
 const ROLLOUT_UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 
 // 从 rollout 文件路径解析稳定身份:标准 UUID 结尾取 UUID,否则取完整 basename。
 function rolloutIdentity(filePath) {
-  const basename = path.posix.basename(String(filePath).replace(/\\/g, '/'));
+  const basename = path.posix.basename(String(filePath).replace(/\\/g, '/')).replace(/\.zst$/i, '');
   const match = ROLLOUT_UUID_RE.exec(basename);
   return match ? match[1] : basename;
 }
@@ -152,6 +154,10 @@ function parseRolloutLine(line, diagnostics, nowMs) {
   }
 }
 
+function headHash(bytes) {
+  return 'sha256:' + crypto.createHash('sha256').update(bytes).digest('hex');
+}
+
 // 读取文件头固定前缀的 SHA-256 指纹。byteLength 为 0 或读不到任何字节时返回 null。
 async function readHeadHash(filePath, byteLength) {
   if (!byteLength || byteLength <= 0) return null;
@@ -160,7 +166,7 @@ async function readHeadHash(filePath, byteLength) {
     const buffer = Buffer.alloc(byteLength);
     const { bytesRead } = await handle.read(buffer, 0, byteLength, 0);
     if (!bytesRead) return null;
-    return 'sha256:' + crypto.createHash('sha256').update(buffer.subarray(0, bytesRead)).digest('hex');
+    return headHash(buffer.subarray(0, bytesRead));
   } finally {
     await handle.close();
   }
@@ -202,7 +208,7 @@ async function freshCursor(candidate) {
 
 // 完整枚举活动/归档两个根目录,按稳定身份分组并 stat 每个候选。
 // roots 可为数组或 { activeRoot, archiveRoot }。
-async function collectRolloutCandidates(roots) {
+async function collectRolloutCandidates(roots, match = MATCH) {
   const sources = [];
   if (Array.isArray(roots)) {
     roots.forEach((root, index) => {
@@ -215,7 +221,7 @@ async function collectRolloutCandidates(roots) {
 
   const byIdentity = new Map();
   for (const { root, source } of sources) {
-    const files = await walkFiles(root, MATCH);
+    const files = await walkFiles(root, match);
     for (const filePath of files) {
       const identity = rolloutIdentity(filePath);
       let stat;
@@ -311,7 +317,10 @@ async function scanCodexLogBatch({
   maxBytesPerScan,
   yieldToLoop,
   seenFingerprints,
+  includeCompressed = false,
+  onCompressedFile,
   openCandidate,
+  preserveOffsets,
   deferCursorCommit
 }) {
   const roots = resolveCodexLogRoots(store);
@@ -321,9 +330,10 @@ async function scanCodexLogBatch({
   if (mode === 'legacy') {
     return scanFileBatch({
       root: activeRoot,
-      match: MATCH,
+      match: PLAIN_MATCH,
       cursorStore: store,
       cursorKey: CURSOR_KEY,
+      preserveOffsets,
       providerId: 'codex',
       parseLine: parseRolloutLine,
       diagnostics,
@@ -335,7 +345,7 @@ async function scanCodexLogBatch({
   }
 
   const cursors = cloneStoreValue((store && store.get(CURSOR_KEY)) || {});
-  const groups = await collectRolloutCandidates([activeRoot, archiveRoot]);
+  const groups = await collectRolloutCandidates([activeRoot, archiveRoot], PLAIN_MATCH);
 
   const selected = [];
   for (const group of groups) {
@@ -350,6 +360,8 @@ async function scanCodexLogBatch({
     selected.push({
       identity: group.identity,
       filePath: selection.filePath,
+      // 选择候选文件时可能已将游标重置为零，另存同步前的已读位置。
+      previousOffset: cursors[group.identity]?.offset,
       cursor: selection.cursor
     });
   }
@@ -361,7 +373,7 @@ async function scanCodexLogBatch({
         : await fsp.open(candidate.filePath, 'r');
     } catch (error) {
       if (!error || error.code !== 'ENOENT') throw error;
-      const recollected = await collectRolloutCandidates([activeRoot, archiveRoot]);
+      const recollected = await collectRolloutCandidates([activeRoot, archiveRoot], PLAIN_MATCH);
       const group = recollected.find((item) => item.identity === candidate.identity);
       if (!group || group.candidates.length === 0) return null;
       const selection = await selectRolloutCandidate(
@@ -379,39 +391,40 @@ async function scanCodexLogBatch({
     }
   };
 
-  const result = await scanCandidateBatch({
-    candidates: selected,
-    parseLine: parseRolloutLine,
-    onRecord({ record, cursor, records }) {
-      if (record && record.eventFingerprint) {
-        const fingerprint = record.eventFingerprint;
-        let emit = true;
-        if (seenFingerprints) {
-          if (seenFingerprints.has(fingerprint)) {
-            incrementDiagnostic(diagnostics, 'duplicateEvent');
-            emit = false;
-          } else {
-            seenFingerprints.add(fingerprint);
-          }
-        } else if (cursor.lastEventFingerprint === fingerprint) {
+  function onRecord({ record, cursor, records }) {
+    if (record && record.eventFingerprint) {
+      const fingerprint = record.eventFingerprint;
+      let emit = true;
+      if (seenFingerprints) {
+        if (seenFingerprints.has(fingerprint)) {
           incrementDiagnostic(diagnostics, 'duplicateEvent');
           emit = false;
+        } else {
+          seenFingerprints.add(fingerprint);
         }
-        const usageTotal = Number(record.usageTotal);
-        if (Number.isFinite(usageTotal)
-          && Number.isFinite(Number(cursor.lastUsageTotal))
-          && usageTotal === Number(cursor.lastUsageTotal)) {
-          emit = false;
-          incrementDiagnostic(diagnostics, 'duplicateCumulativeSnapshot');
-        }
-        if (emit) {
-          records.push(Object.assign({ provider: 'codex' }, record));
-        }
-        cursor.lastEventFingerprint = fingerprint;
-        if (Number.isFinite(usageTotal)) cursor.lastUsageTotal = usageTotal;
+      } else if (cursor.lastEventFingerprint === fingerprint) {
+        incrementDiagnostic(diagnostics, 'duplicateEvent');
+        emit = false;
       }
-      return cursor;
-    },
+      const usageTotal = Number(record.usageTotal);
+      if (Number.isFinite(usageTotal)
+        && Number.isFinite(Number(cursor.lastUsageTotal))
+        && usageTotal === Number(cursor.lastUsageTotal)) {
+        emit = false;
+        incrementDiagnostic(diagnostics, 'duplicateCumulativeSnapshot');
+      }
+      if (emit) records.push(Object.assign({ provider: 'codex' }, record));
+      cursor.lastEventFingerprint = fingerprint;
+      if (Number.isFinite(usageTotal)) cursor.lastUsageTotal = usageTotal;
+    }
+    return cursor;
+  }
+
+  const result = await scanCandidateBatch({
+    candidates: selected,
+    preserveOffsets,
+    parseLine: parseRolloutLine,
+    onRecord,
     isReplaced: async (candidate, cursor, stat) => {
       if (stat.size < (Number(cursor.offset) || 0)) return true;
       if (cursor.headBytes > 0) {
@@ -449,10 +462,34 @@ async function scanCodexLogBatch({
     yieldToLoop
   });
 
-  // 游标清理使用两个根目录身份的完整并集,只在完整枚举完成后进行。
-  const presentIdentities = new Set(groups.map((group) => group.identity));
-  for (const identity of Object.keys(cursors)) {
-    if (!presentIdentities.has(identity)) delete cursors[identity];
+  // 全量扫描只反映当前可见的文件。日常增量与旧日统计一起保留离线文件的位置，
+  // 防止短暂不可读、跨目录移动或从备份恢复后从零重复入账。
+  if (!preserveOffsets) {
+    const presentIdentities = new Set(groups.map((group) => group.identity));
+    for (const identity of Object.keys(cursors)) {
+      if (!presentIdentities.has(identity)) delete cursors[identity];
+    }
+  }
+  // 压缩文件是不可随机定位的历史快照。等普通日志的最后一批完成后合并，
+  // 复用本轮全局事件指纹，避免同一会话同时存在两种格式时重复计数。
+  if (result.complete && includeCompressed && !preserveOffsets) {
+    const compressed = await collectRolloutCandidates(roots, COMPRESSED_MATCH);
+    for (const { identity, candidates } of compressed) {
+      for (const candidate of candidates) {
+        const records = onCompressedFile ? [] : result.records;
+        const cursor = await readCompressedRollout(candidate, {
+          headLimit: HEAD_BYTES_CAP, hash: headHash, diagnostics,
+          onLine(line, cursor) {
+            const record = parseRolloutLine(line, diagnostics, nowMs);
+            if (record) onRecord({ record, cursor, records });
+          }
+        });
+        if (!cursors[identity] || cursor.offset > cursors[identity].offset) cursors[identity] = cursor;
+        result.bytesRead += candidate.size;
+        result.compressedFiles = (result.compressedFiles || 0) + 1;
+        onCompressedFile?.(result.compressedFiles, records);
+      }
+    }
   }
   if (!deferCursorCommit) store.set(CURSOR_KEY, cursors);
   return deferCursorCommit
@@ -486,8 +523,10 @@ async function readLocalLog(ctx, opts) {
     chunkBytes: opts && opts.chunkBytes,
     maxBytesPerScan: opts && opts.maxBytesPerScan,
     yieldToLoop: opts && opts.yieldToLoop,
-    seenFingerprints: opts && opts.seenFingerprints,
+    seenFingerprints: opts?.seenFingerprints || (opts?.retainAll ? new Set() : undefined),
+    includeCompressed: !!opts?.retainAll,
     openCandidate: opts && opts.openCandidate,
+    preserveOffsets: !opts?.retainAll,
     deferCursorCommit: mode === 'uuid'
   });
   const records = batch.records;
@@ -520,6 +559,7 @@ module.exports = {
   DEFAULT_ROOT,
   DEFAULT_ARCHIVE_ROOT,
   MATCH,
+  PLAIN_MATCH,
   rolloutIdentity,
   codexEventFingerprint,
   resolveCodexLogRoots

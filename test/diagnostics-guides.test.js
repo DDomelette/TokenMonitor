@@ -26,7 +26,8 @@ test('resolves every whitelisted guide from real development and packaged roots'
   const { root, developmentRoot, packagedRoot } = makeGuideRoots();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  assert.equal(GUIDE_IDS.size, 13);
+  assert.equal(GUIDE_IDS.size, 14);
+  assert.ok(GUIDE_IDS.has('history-sync'));
   for (const guideId of GUIDE_IDS) {
     for (const environment of [
       { isPackaged: false, appPath: developmentRoot },
@@ -62,12 +63,12 @@ test('reports a stable error when the shell cannot open a valid guide', async (t
 
 test('does not allow guide whitelist entries to be changed at runtime', () => {
   assert.throws(() => GUIDE_IDS.add('unexpected-guide'), /immutable/i);
-  assert.equal(GUIDE_IDS.size, 13);
+  assert.equal(GUIDE_IDS.size, 14);
 });
 
 test('rejects Set prototype-call bypasses without expanding the resolver whitelist', () => {
   assert.throws(() => Set.prototype.add.call(GUIDE_IDS, 'bypass-guide'), TypeError);
-  assert.equal(GUIDE_IDS.size, 13);
+  assert.equal(GUIDE_IDS.size, 14);
   assert.equal(resolveGuidePath('bypass-guide', {}).errorCode, 'INVALID_GUIDE_ID');
 });
 

@@ -18,6 +18,7 @@ function sanitizeSettings(storeData) {
   delete selected.dshCoverage;
   delete selected.localLogCursors;
   delete selected.localLogMigrations;
+  delete selected.historySyncStatus;
   delete selected.tokenSpeedRuntime;
   delete selected.tokenSpeedMigrations;
   delete selected.usageDaily;

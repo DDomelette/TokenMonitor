@@ -336,7 +336,7 @@ test('provider factory fails closed when configuration getters throw during cons
   assert.equal(createProviderChecks(dependencies).length, 10);
 });
 
-test('unreadable discovered local logs fail while readable empty logs still pass', () => {
+test('unreadable local logs fail and readable empty logs cannot confirm Codex usage', () => {
   const root = tempDir();
   try {
     const sessions = path.join(root, 'sessions');
@@ -346,7 +346,8 @@ test('unreadable discovered local logs fail while readable empty logs still pass
     const log = path.join(sessions, 'rollout-empty.jsonl');
     fs.writeFileSync(log, '');
     const readable = createProviderChecks({ fs, codexAuthPath: auth, codexSessionsRoot: sessions });
-    assert.equal(readable.find((check) => check.id === 'codex.local-log').run().status, 'pass');
+    assert.equal(readable.find((check) => check.id === 'codex.sessions').run().status, 'pass');
+    assert.equal(readable.find((check) => check.id === 'codex.local-log').run().status, 'skipped');
 
     fs.writeFileSync(log, '{"partial":true}\n');
     const unreadableFs = Object.assign({}, fs, {
@@ -363,6 +364,47 @@ test('unreadable discovered local logs fail while readable empty logs still pass
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('Codex samples follow active and archive settings at run time and look beyond empty samples', t => {
+  const root = tempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sessions = path.join(root, 'sessions');
+  const archive = path.join(root, 'archive');
+  fs.mkdirSync(archive);
+  fs.writeFileSync(path.join(archive, 'rollout-history.jsonl'), JSON.stringify({
+    type: 'event_msg', timestamp: new Date().toISOString(),
+    payload: { type: 'token_count', info: { last_token_usage: { total_tokens: 1 } } }
+  }) + '\n');
+  const settings = { 'providers.codex.localLogRoot': sessions };
+  const checks = createProviderChecks({ store: { get: key => settings[key] } });
+  const sample = checks.find(check => check.id === 'codex.local-log');
+  assert.equal(sample.run().status, 'fail');
+  settings['providers.codex.archivedLogRoot'] = archive;
+  assert.equal(checks.find(check => check.id === 'codex.sessions').run().status, 'pass');
+  assert.equal(sample.run().status, 'pass');
+  fs.mkdirSync(sessions);
+  fs.writeFileSync(path.join(sessions, 'rollout-empty.jsonl'), '{}\n');
+  assert.equal(sample.run().metadata.parsedRecords, 1);
+  assert.equal(sample.run().metadata.matchingFiles, 2);
+});
+
+test('Codex 仅有压缩归档时只验证文件头，文件损坏会进入诊断', t => {
+  const { zstdCompressSync } = require('node:zlib');
+  if (!zstdCompressSync) return t.skip('requires native Zstandard');
+  const root = tempDir();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'rollout-private.jsonl.zst');
+  const settings = { 'providers.codex.localLogRoot': path.join(root, 'empty'), 'providers.codex.archivedLogRoot': root };
+  const checks = createProviderChecks({ store: { get: key => settings[key] } });
+  const run = id => checks.find(c => c.id === 'codex.' + id).run();
+  fs.writeFileSync(file, zstdCompressSync('{}\n'));
+  assert.equal(run('sessions').status, 'pass');
+  assert.equal(run('local-log').status, 'skipped');
+  fs.writeFileSync(file, 'partial');
+  assert.equal(run('sessions').errorCode, 'CODEX_ZSTD_INVALID');
+  assert.equal(run('local-log').errorCode, 'CODEX_ZSTD_INVALID');
+  assert.doesNotMatch(JSON.stringify(run('sessions')), /private/);
 });
 
 test('Kimi expiry metadata classifies only semantic expiry timestamps', () => {

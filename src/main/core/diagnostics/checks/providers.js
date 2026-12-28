@@ -3,7 +3,8 @@ const path = require('node:path');
 const { fetchBalance: defaultFetchBalance } = require('../../../providers/deepseek/balance');
 const { UsageFetcher: DefaultUsageFetcher } = require('../../../providers/deepseek/usage');
 const { tokenExpiryMs: defaultTokenExpiryMs, DEFAULT_AUTH_PATH } = require('../../../providers/codex/auth');
-const { parseRolloutLine, DEFAULT_ROOT: defaultCodexRoot, MATCH: codexMatch } = require('../../../providers/codex/locallog');
+const { parseRolloutLine, resolveCodexLogRoots, PLAIN_MATCH: codexMatch } = require('../../../providers/codex/locallog');
+const { COMPRESSED_MATCH, frameSize } = require('../../../providers/codex/compressed');
 const { DEFAULT_CRED_PATH } = require('../../../providers/kimi/auth');
 const { parseWireLine, resolveKimiLogRoots, MATCH: kimiMatch } = require('../../../providers/kimi/locallog');
 const { wslDistroFromPath } = require('../../../providers/kimi/wsl-roots');
@@ -170,33 +171,62 @@ function findMatchingFilesAcrossRoots(roots, match, fsApi, pathApi) {
   return files;
 }
 
+// 诊断只读少量帧头。完整解压和用量校验由历史重建完成，不能把压缩字节当 JSONL。
+function compressedSample(roots, fsApi, pathApi) {
+  const files = findMatchingFilesAcrossRoots(roots, COMPRESSED_MATCH, fsApi, pathApi);
+  if (!files.length) return null;
+  const metadata = { matchingFiles: files.length };
+  if (typeof require('node:zlib').createZstdDecompress !== 'function') {
+    return { status: 'fail', errorCode: 'CODEX_ZSTD_UNAVAILABLE', summary: '当前运行环境无法读取 Codex 压缩日志。', metadata };
+  }
+  const header = Buffer.alloc(18);
+  for (const file of files.slice(0, 5)) {
+    let fd;
+    try {
+      fd = fsApi.openSync(file, 'r');
+      const count = fsApi.readSync(fd, header, 0, header.length, 0);
+      frameSize(header.subarray(0, count));
+    } catch (_) {
+      return { status: 'fail', errorCode: 'CODEX_ZSTD_INVALID', summary: 'Codex 压缩日志不可读或帧头不完整，请检查文件。', metadata };
+    } finally {
+      if (fd !== undefined) {
+        try { fsApi.closeSync(fd); } catch (_) { /* 独立于样本读取结果 */ }
+      }
+    }
+  }
+  return { status: 'pass', summary: 'Codex 压缩日志样本的文件头可读。', metadata };
+}
+
 function sessionResult(roots, match, fsApi, pathApi) {
   const files = findMatchingFilesAcrossRoots(roots, match, fsApi, pathApi);
+  const compressed = match === codexMatch && compressedSample(roots, fsApi, pathApi);
+  if (compressed && (!files.length || compressed.status === 'fail')) return compressed;
   if (!files.length) {
-      return { status: 'fail', summary: 'No readable local session log was found', errorCode: 'LOCAL_LOG_NOT_FOUND', metadata: { matchingFiles: 0 } };
+    return { status: 'fail', summary: 'No readable local session log was found', errorCode: 'LOCAL_LOG_NOT_FOUND', metadata: { matchingFiles: 0 } };
   }
   if (readJsonlSample({ file: files[0], fs: fsApi }) === null) {
     return { status: 'fail', summary: 'Local session log is unreadable', errorCode: 'LOCAL_LOG_UNREADABLE', metadata: { matchingFiles: files.length } };
   }
-  return { status: 'pass', summary: 'Local session logs are readable', metadata: { matchingFiles: files.length } };
+  return { status: 'pass', summary: compressed ? 'Codex 普通日志样本和压缩日志文件头可读。' : 'Local session logs are readable',
+    metadata: { matchingFiles: files.length + (compressed ? compressed.metadata.matchingFiles : 0) } };
 }
 
 function localLogResult(roots, match, parser, fsApi, pathApi) {
   const files = findMatchingFilesAcrossRoots(roots, match, fsApi, pathApi);
   if (!files.length) {
+    const compressed = match === codexMatch && compressedSample(roots, fsApi, pathApi);
+    if (compressed?.status === 'fail') return compressed;
+    if (compressed) return { status: 'skipped', summary: '仅发现压缩日志，请在「历史同步」中查看完整读取结果。', metadata: compressed.metadata };
     return { status: 'fail', summary: 'No readable local session log was found', errorCode: 'LOCAL_LOG_NOT_FOUND', metadata: { matchingFiles: 0, sampledLines: 0, parsedRecords: 0 } };
   }
-  const kimi = match === kimiMatch;
-  if (kimi) {
-    const modified = new Map();
-    for (const file of files) {
-      try { modified.set(file, fsApi.lstatSync(file).mtimeMs); } catch (_) {}
-    }
-    files.sort((a, b) => (modified.get(b) || 0) - (modified.get(a) || 0));
+  const modified = new Map();
+  for (const file of files) {
+    try { modified.set(file, fsApi.lstatSync(file).mtimeMs); } catch (_) {}
   }
+  files.sort((a, b) => (modified.get(b) || 0) - (modified.get(a) || 0));
   const metadata = { matchingFiles: files.length, sampledLines: 0, parsedRecords: 0 };
   let readable = false;
-  for (const file of files.slice(0, kimi ? 5 : 1)) {
+  for (const file of files.slice(0, 5)) {
     const lines = readJsonlSample({ file, fs: fsApi });
     if (lines === null) continue;
     readable = true;
@@ -206,7 +236,7 @@ function localLogResult(roots, match, parser, fsApi, pathApi) {
     } catch (_) {
       return { status: 'fail', summary: 'Local log sample could not be parsed safely', errorCode: 'LOCAL_LOG_PARSE_FAILED', metadata };
     }
-    if (!kimi || metadata.parsedRecords) {
+    if (metadata.parsedRecords) {
       return { status: 'pass', summary: 'Local log sample was read without advancing a cursor', metadata };
     }
   }
@@ -264,7 +294,17 @@ function createProviderChecks(dependencies = {}) {
   const configuredKimiCredPath = safeDependency(deps, 'kimiCredPath', undefined);
   const configuredKimiSessionsRoot = safeDependency(deps, 'kimiSessionsRoot', undefined);
   const codexAuthPath = safePath(configuredCodexAuthPath, DEFAULT_AUTH_PATH);
-  const codexSessionsRoot = safePath(configuredCodexSessionsRoot || safeSynchronousStoreValue(readStore, 'providers.codex.localLogRoot'), defaultCodexRoot);
+  const configuredArchive = safeDependency(deps, 'codexArchiveRoot', undefined);
+  function codexRoots() {
+    const custom = safePath(configuredCodexSessionsRoot, '');
+    const { activeRoot, archiveRoot } = resolveCodexLogRoots({
+      get(key) {
+        if (custom) return key === 'providers.codex.localLogRoot' ? custom : safePath(configuredArchive, '');
+        return safePath(safeSynchronousStoreValue(readStore, key), '');
+      }
+    });
+    return [activeRoot, archiveRoot].filter(root => root && !wslDistroFromPath(root));
+  }
   const kimiCredPath = safePath(configuredKimiCredPath, DEFAULT_CRED_PATH);
   function kimiSessionsRoot() {
     const custom = safePath(configuredKimiSessionsRoot, '');
@@ -357,8 +397,8 @@ function createProviderChecks(dependencies = {}) {
       if (!snapshot) return { status: 'fail', summary: 'Codex credential file is unreadable', errorCode: 'CODEX_AUTH_UNREADABLE', metadata: { configured: false } };
       return { status: 'pass', summary: 'Codex credential file is readable', metadata: { configured: snapshot.hasAccessToken, hasRefreshToken: snapshot.hasRefreshToken, hasAccountId: snapshot.hasAccountId, expiry: snapshot.expiry } };
     }),
-    definition('codex.sessions', 'Codex local sessions', 'codex-local-log', 'local', LOCAL_TIMEOUT_MS, () => sessionResult(codexSessionsRoot, codexMatch, fsApi, pathApi)),
-    definition('codex.local-log', 'Codex local log sample', 'codex-local-log', 'local', LOCAL_TIMEOUT_MS, () => localLogResult(codexSessionsRoot, codexMatch, configuredRolloutParser || parseRolloutLine, fsApi, pathApi)),
+    definition('codex.sessions', 'Codex local sessions', 'codex-local-log', 'local', LOCAL_TIMEOUT_MS, () => sessionResult(codexRoots(), codexMatch, fsApi, pathApi)),
+    definition('codex.local-log', 'Codex local log sample', 'codex-local-log', 'local', LOCAL_TIMEOUT_MS, () => localLogResult(codexRoots(), codexMatch, configuredRolloutParser || parseRolloutLine, fsApi, pathApi)),
     definition('codex.quota', 'Codex quota endpoint', 'codex-auth', 'remote', REMOTE_TIMEOUT_MS, async (context) => {
       const snapshot = codexSnapshot();
       if (!snapshot || !snapshot.hasAccessToken) return { status: 'skipped', summary: 'Codex access token is not configured', metadata: { credentialState: 'missing' } };

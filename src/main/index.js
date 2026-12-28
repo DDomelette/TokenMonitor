@@ -14,6 +14,7 @@ const { startScheduler } = require('./core/scheduler');
 const { rebuildCodexUsage } = require('./providers/codex/rebuild');
 const { startCodexUsageBootstrap, CODEX_USAGE_BOOTSTRAP_FAILED } = require('./core/codex-usage-bootstrap');
 const { createDiagnostics } = require('./core/diagnostics');
+const { createHistorySyncStatus } = require('./core/history-sync-status');
 const { projectDiagnosticsTheme } = require('./core/diagnostics/theme');
 const { validateEncryptionKey } = require('./core/encryption-key');
 const {
@@ -55,6 +56,7 @@ let diagnosticsWindow = null;
 let tray = null;
 let scheduler = null;
 let diagnostics = null;
+const historySyncStatus = createHistorySyncStatus(store);
 let getProxyInput = null;
 let tokenSpeedRuntime = null;
 let miniMode = null;
@@ -742,6 +744,8 @@ function startSchedulerRuntime(codexRuntime) {
 function createDiagnosticsRuntime() {
   const diagnosticsPage = path.join(__dirname, '..', 'renderer', 'diagnostics-window.html');
   return createDiagnostics({
+    historySyncStatus,
+    codexUsageRuntime,
     runtime: {
       versions: {
         app: app.getVersion(),
@@ -897,6 +901,7 @@ app.whenReady().then(() => {
 
   setupIPC({
     store,
+    historySyncStatus,
     broadcast: broadcastToWindows,
     registry,
     scheduler,

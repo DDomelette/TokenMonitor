@@ -1,5 +1,5 @@
 const { COVERAGE_KEY: DSH_COVERAGE, forLocalRebuild } = require('./dsh-coverage');
-const { commitLogState, assertDayCoverage, assertCursorCoverage } = require('./log-state');
+const { commitLogState, assertDayCoverage, assertCursorCoverage, incompleteSource } = require('./log-state');
 // 历史用量同步:DeepSeek 逐月全量回填 + 本机日志全量重扫。
 // 纯逻辑模块,依赖全部注入,便于 node --test 直测。
 const { retentionStartDay } = require('./usage-retention');
@@ -254,6 +254,8 @@ async function scanLocalLogIncremental(options) {
   let passes = 0;
   let records = 0;
   let bytesRead = 0;
+  let deferredFiles = 0;
+  let shortenedFiles = 0;
   let complete = false;
 
   while (passes < maxPasses) {
@@ -261,6 +263,9 @@ async function scanLocalLogIncremental(options) {
     const batchRecords = Array.isArray(batch) ? batch : (batch && batch.records) || [];
     passes++;
     records += batchRecords.length;
+    deferredFiles = Math.max(deferredFiles, batch?.deferredFiles || 0);
+    shortenedFiles = Math.max(shortenedFiles, batch?.shortenedFiles || 0);
+    if (options.rebuilding && shortenedFiles) throw incompleteSource(providerId, { shortenedFiles });
     bytesRead += Array.isArray(batch) ? 0 : (Number(batch && batch.bytesRead) || 0);
     complete = !Array.isArray(batch) && !!(batch && batch.complete);
     if (onProgress) onProgress({ stage: providerId, detail: (options.rebuilding ? 'pass ' : 'incremental pass ') + passes + ', +' + batchRecords.length });
@@ -275,7 +280,8 @@ async function scanLocalLogIncremental(options) {
     error.bytesRead = bytesRead;
     throw error;
   }
-  return { passes, records, bytesRead };
+  return { passes, records, bytesRead, ...(deferredFiles ? { deferredFiles } : {}),
+    ...(shortenedFiles ? { shortenedFiles } : {}) };
 }
 
 module.exports = {

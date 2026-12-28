@@ -4,6 +4,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { zstdCompressSync } = require('node:zlib');
+const { readLocalLog, rolloutIdentity } = require('../src/main/providers/codex/locallog');
+const zstdTest = typeof zstdCompressSync === 'function' ? test : test.skip;
 
 const {
   CODEX_ARCHIVE_MIGRATION_KEY,
@@ -149,6 +152,7 @@ function makeCloneStore(seed) {
   let backing = JSON.parse(JSON.stringify(seed));
   let writes = 0;
   return {
+    get(key) { return key.split('.').reduce((value, part) => value?.[part], backing); },
     get writes() { return writes; },
     get backing() { return backing; },
     get store() { return JSON.parse(JSON.stringify(backing)); },
@@ -158,6 +162,63 @@ function makeCloneStore(seed) {
     }
   };
 }
+
+zstdTest('Codex 两个目录的压缩和普通日志跨批次去重，恢复普通文件后按解压前的逻辑位置续读', async t => {
+  const { base, sessions, archived } = makeTempRoots();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const active = 'rollout-' + UUID_ACTIVE + '.jsonl';
+  const archive = 'rollout-' + UUID_ARCHIVE + '.jsonl';
+  const plain = usageLine(EVENTS.A) + usageLine(EVENTS.B);
+  // 超长行之后仍能解析跨解压块的多字节 JSON。
+  const old = 'x'.repeat(327679) + '\n' + JSON.stringify({
+    note: '测试'.repeat(12000), ...JSON.parse(usageLine(EVENTS.OLD))
+  }) + '\n';
+  const zipped = zstdCompressSync(old);
+  fs.writeFileSync(path.join(sessions, active), plain);
+  fs.writeFileSync(path.join(archived, active + '.zst'), zstdCompressSync(plain));
+  fs.writeFileSync(path.join(sessions, archive + '.zst'), zipped);
+  const day = 'codex:' + localDayKey(EVENTS.OLD.ts);
+  const store = makeCloneStore({
+    providers: { codex: { localLogRoot: sessions, archivedLogRoot: archived } },
+    usageDaily: { [day]: { input: 40, cached: 4, output: 5, total: 55 } },
+    localLogMigrations: { codexArchiveUuidCursorV1: true },
+    localLogCursors: { codex: { [UUID_ARCHIVE]: { offset: Buffer.byteLength(old) } } }
+  });
+  const options = { store, activeRoot: sessions, archiveRoot: archived, nowMs: NOW_MS, maxBytesPerScan: 1 };
+  const result = await rebuildCodexUsage(options);
+  assert.ok(result.passes > 1);
+  assert.equal(result.compressedFiles, 2);
+  assert.equal(result.duplicates, 2);
+  assert.equal(result.records, 3);
+  assert.equal(result.daysRebuilt, 3);
+  assert.equal(store.get('usageDaily')[day].total, 55);
+  assert.equal(store.get('usageDaily')['codex:' + localDayKey(EVENTS.B.ts)].total, 29);
+  const cursors = store.get('localLogCursors.codex');
+  assert.equal(Object.keys(cursors).length, 2);
+  assert.equal(cursors[UUID_ARCHIVE].offset, Buffer.byteLength(old));
+  assert.equal(rolloutIdentity('rollout-legacy.jsonl.zst'), 'rollout-legacy.jsonl');
+  assert.deepEqual(await rebuildCodexUsage(options), result);
+  assert.deepEqual(fs.readFileSync(path.join(sessions, archive + '.zst')), zipped);
+  assert.equal(fs.existsSync(path.join(sessions, archive)), false);
+  fs.unlinkSync(path.join(sessions, archive + '.zst'));
+  fs.writeFileSync(path.join(archived, archive), old + usageLine(EVENTS.C));
+  assert.equal((await readLocalLog({ store }, { nowMs: NOW_MS })).records.length, 1);
+  assert.equal((await readLocalLog({ store }, { nowMs: NOW_MS })).records.length, 0);
+  assert.equal(store.get('usageDaily')['codex:' + localDayKey(EVENTS.B.ts)].total, 71);
+});
+
+zstdTest('Codex 压缩归档损坏或截断时整次重建不提交', async t => {
+  const { base, sessions, archived } = makeTempRoots();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const store = makeCloneStore({ usageDaily: { 'codex:2026-08-09': { total: 16 } } });
+  fs.writeFileSync(path.join(sessions, 'rollout-a.jsonl'), usageLine(EVENTS.A));
+  for (const data of [Buffer.from('bad header'), zstdCompressSync(usageLine(EVENTS.B)).subarray(0, -1)]) {
+    fs.writeFileSync(path.join(archived, 'rollout-b.jsonl.zst'), data);
+    await assert.rejects(rebuildCodexUsage({ store, activeRoot: sessions, archiveRoot: archived, nowMs: NOW_MS }),
+      { code: 'CODEX_ZSTD_INVALID' });
+    assert.equal(store.writes, 0);
+  }
+});
 
 test('replaceCodexSnapshot swaps only codex rows in a single store assignment', () => {
   assert.equal(CODEX_ARCHIVE_MIGRATION_KEY, 'localLogMigrations.codexArchiveUuidCursorV1');
@@ -430,4 +491,62 @@ test('empty active and archive roots cannot erase a previously recorded day', as
     { code: 'LOCAL_LOG_SOURCE_INCOMPLETE' });
   assert.equal(store.writes, 0);
   assert.deepEqual(store.backing, seed);
+});
+
+test('Codex 来源齐全时允许修正旧版会话重放，缺失旧日时仍保护全部统计', async t => {
+  const { base, sessions, archived } = makeTempRoots();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const first = path.join(sessions, `rollout-${UUID_ACTIVE}.jsonl`);
+  const second = path.join(archived, `rollout-${UUID_ARCHIVE}.jsonl`);
+  fs.writeFileSync(first, usageLine(EVENTS.B));
+  const store = makeCloneStore({ usageDaily: { 'kimi:2026-08-09': { total: 1 } } });
+  const sync = () => rebuildCodexUsage({ store, activeRoot: sessions, archiveRoot: archived, nowMs: NOW_MS });
+  await sync();
+  const daily = store.backing.usageDaily;
+  daily['codex:2026-08-09'] = { input: 10, cached: 1, output: 2, total: 16 };
+  daily['codex:2026-08-10'] = { input: 40, cached: 4, output: 6, total: 58 };
+  const before = structuredClone(store.backing);
+  await assert.rejects(sync(), { code: 'LOCAL_LOG_SOURCE_INCOMPLETE', coverage: { missingDays: 1 } });
+  assert.deepEqual(store.backing, before);
+  fs.writeFileSync(second, usageLine(EVENTS.A));
+  const result = await sync();
+  assert.equal(result.reducedDays, 1);
+  assert.equal(result.daysRebuilt, 2);
+  assert.equal(store.backing.usageDaily['codex:2026-08-10'].total, 29);
+  assert.equal(store.backing.usageDaily['kimi:2026-08-09'].total, 1);
+  assert.equal((await sync()).reducedDays, undefined);
+});
+
+test('Codex 离线会话保留 UUID 位置，恢复后不会重放，文件截断和空扫描仍拒绝提交', async t => {
+  const { readLocalLog } = require('../src/main/providers/codex/locallog');
+  const { base, sessions, archived } = makeTempRoots();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const first = path.join(sessions, `rollout-${UUID_ACTIVE}.jsonl`);
+  const second = path.join(archived, `rollout-${UUID_ARCHIVE}.jsonl`);
+  fs.writeFileSync(first, usageLine(EVENTS.B));
+  fs.writeFileSync(second, usageLine(EVENTS.C));
+  const store = makeCloneStore({ providers: { codex: { localLogRoot: sessions, archivedLogRoot: archived } } });
+  const sync = () => rebuildCodexUsage({ store, activeRoot: sessions, archiveRoot: archived, nowMs: NOW_MS });
+  const poll = () => readLocalLog({ store }, { nowMs: NOW_MS });
+  await sync();
+  fs.unlinkSync(first);
+  await poll();
+  await assert.rejects(sync(), { code: 'LOCAL_LOG_SOURCE_INCOMPLETE', coverage: { missingFiles: 1 } });
+  assert.equal(store.backing.usageDaily['codex:2026-08-10'].total, 71);
+  fs.writeFileSync(first, usageLine(EVENTS.B));
+  assert.equal((await poll()).records.length, 0);
+  assert.equal((await sync()).daysRebuilt, 1);
+  const before = structuredClone(store.backing);
+  fs.writeFileSync(first, '');
+  await assert.rejects(sync(), { code: 'LOCAL_LOG_SOURCE_INCOMPLETE', coverage: { shortenedFiles: 1 } });
+  assert.equal((await poll()).shortenedFiles, 1);
+  assert.deepEqual(store.backing, before);
+  fs.writeFileSync(first, usageLine(EVENTS.B));
+  assert.equal((await poll()).records.length, 0);
+  assert.equal(store.backing.usageDaily['codex:2026-08-10'].total, 71);
+  const restored = structuredClone(store.backing);
+  fs.unlinkSync(first);
+  fs.unlinkSync(second);
+  await assert.rejects(sync(), { code: 'LOCAL_LOG_SOURCE_INCOMPLETE', coverage: { missingDays: 1, missingFiles: 2 } });
+  assert.deepEqual(store.backing, restored);
 });

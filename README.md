@@ -56,7 +56,7 @@
 | 平台 | 方式 |
 | --- | --- |
 | DeepSeek | API Key 查询余额；内置代理会话（首次需登录 DeepSeek 平台）获取用量明细 |
-| Codex | 只读复用本机 Codex CLI 凭证查询额度；扫描活动与归档 rollout 日志统计用量 |
+| Codex | 只读复用本机 Codex CLI 凭证查询额度。历史同步读取活动和归档目录中的 `.jsonl` 与 `.jsonl.zst` 日志，按事件去重 |
 | Kimi | 网页会话读取 5 小时、本周与月度额度（CLI 凭证兜底）；只读扫描本机 CLI、桌面客户端以及运行中 WSL 的会话日志，自动跟随桌面端 `shareDir` 的迁移 |
 | DeepSeek Harness | 本地遥测文件（`~/.dsh/telemetry/usage-YYYY-MM-DD.jsonl`），或经本机 HTTP 接口接收 Bearer 鉴权推送；支持自动／仅文件／仅推送模式 |
 

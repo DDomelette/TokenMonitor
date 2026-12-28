@@ -42,16 +42,22 @@
       if (r.skipped) {
         if (r.reason === 'push') {
           lines.push(label + ' 正在接收推送，已跳过本机重扫');
-        } else if (r.reason === 'wsl-unavailable') {
+        } else if (r.reason === 'wsl-unavailable' || r.reason === 'incomplete') {
           var added = r.incremental && typeof r.incremental.records === 'number'
             ? ',已增量追加 ' + r.incremental.records + ' 条本机记录' : '';
-          lines.push(label + ':已跳过完整重建(WSL 日志源不可用)' + added);
+          var reason = r.reason === 'wsl-unavailable' ? 'WSL 日志源不可用' : '日志不完整';
+          lines.push(label + ':已跳过完整重建(' + reason + ')' + added);
+        } else if (r.reason === 'failed') {
+          lines.push(label + ' 同步失败，可在诊断中心查看原因');
         } else {
           lines.push(label + ':已跳过');
         }
         return;
       }
-      lines.push(label + ':重建 ' + r.daysRebuilt + ' 天' + (r.earliestDate ? ',最早 ' + r.earliestDate : ''));
+      lines.push(label + ':重建 ' + r.daysRebuilt + ' 天' +
+        (r.compressedFiles ? '，已读取 ' + r.compressedFiles + ' 个压缩日志' : '') +
+        (r.reducedDays ? '，其中 ' + r.reducedDays + ' 天去重重算后用量下调' : '') +
+        (r.earliestDate ? ',最早 ' + r.earliestDate : ''));
     });
     var warnings = Array.isArray(summary.warnings)
       ? summary.warnings.filter(function (warning) { return !!warning; })

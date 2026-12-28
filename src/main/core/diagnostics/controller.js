@@ -248,6 +248,7 @@ function createDiagnosticsController(dependencies = {}) {
         // A closed renderer must never interrupt or leak a diagnostics run.
       }
     };
+    record.emit = emit;
 
     try {
       const scheduled = schedule(() => {
@@ -273,6 +274,22 @@ function createDiagnosticsController(dependencies = {}) {
     }
 
     return { runId, checks: cloneChecks(record.checks, record.environment) };
+  }
+
+  // 已打开的窗口和复制报告共用同一份记录。只更新已完成的本地同步检查，
+  // 不重跑远程配额、凭证或系统探测，也不打断正在执行的诊断。
+  async function refreshHistory() {
+    for (const [id, record] of records) {
+      if (!senderIsLive(record.sender)) continue;
+      const completed = new Set(record.checks.filter(c => TERMINAL.has(c.status)).map(c => c.id));
+      const history = checks.filter(c => c.phase === 'local' && c.id.startsWith('history.') && completed.has(c.id));
+      if (!history.length) continue;
+      await runDiagnostics({
+        runId: record.runId, checks: history, emit: record.emit,
+        isActive: () => records.get(id) === record && senderIsLive(record.sender),
+        signal: record.abortController.signal
+      });
+    }
   }
 
   async function copy(sender, runId) {
@@ -328,7 +345,7 @@ function createDiagnosticsController(dependencies = {}) {
     record.abortController.abort();
   }
 
-  return { start, copy, openGuide: openWhitelistedGuide, dispose };
+  return { start, copy, openGuide: openWhitelistedGuide, dispose, refreshHistory };
 }
 
 module.exports = { createDiagnosticsController };

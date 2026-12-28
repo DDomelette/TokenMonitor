@@ -63,6 +63,18 @@ test('WSL 日志源不可用时显示跳过提示而不是同步失败', async (
   assert.equal(elements.historySyncBtn.disabled, false);
 });
 
+test('同步结果显示压缩日志和去重修正天数，并给出同步失败的诊断入口', async () => {
+  const { context, elements } = loadSubmitHarness(async () => ({
+    codex: { daysRebuilt: 12, compressedFiles: 3, reducedDays: 2 },
+    dsh: { reason: 'failed', skipped: true }
+  }));
+  context.submitHistorySync();
+  await flush();
+  const text = elements.historySyncResult.textContent;
+  assert.match(text, /Codex:重建 12 天.*3 个压缩日志.*2 天去重重算后用量下调/);
+  assert.match(text, /DeepSeek Harness 同步失败.*诊断中心/);
+});
+
 test('本机日志重扫未完成时显示扫描未完成原因', async () => {
   const { context, elements } = loadSubmitHarness(() => Promise.reject(new Error(
     "Error invoking remote method 'sync:history': Error: Local log rescan incomplete for kimi"
